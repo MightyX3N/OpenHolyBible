@@ -1,0 +1,151 @@
+<script>
+  import Icon from '../lib/Icon.svelte';
+  import { post, put } from '../lib/api.js';
+  import { session } from '../lib/session.svelte.js';
+  import { t, langName } from '../lib/i18n.js';
+
+  let { tr, book, bookName, chapter, from, to, pageFrom, pageTo, mode = 'aside', tab = $bindable('explain'), onClose, onJump, onRewrite, rewriteOn = false } = $props();
+
+  let result = $state(null); let error = $state(''); let busy = $state(false);
+  let question = $state('');
+  let lastKey = '';
+  const kids = $derived(session.user?.effective?.aiStyle === 'kids');
+  const where = $derived(from ? `${bookName} ${chapter}:${from}${to && to !== from ? `–${to}` : ''}` : `${bookName} ${chapter}`);
+
+  let seq = 0;
+  async function ask(q = '') {
+    if (!tr) return;
+    const my = ++seq;
+    busy = true; error = '';
+    try {
+      const r = await post('/api/ai/explain', { translationId: tr.id, book, chapter, from: from || pageFrom || 1, to: to || from || pageTo || pageFrom || 1, question: q });
+      if (my !== seq) return; // a newer question was asked meanwhile
+      result = r; question = '';
+    } catch (e) { if (my === seq) error = e.message; } finally { if (my === seq) busy = false; }
+  }
+  // Ask automatically only when the reader taps a verse (saves AI quota on page turns).
+  $effect(() => {
+    const key = `${tr?.id}|${book}|${chapter}|${from}|${to}`;
+    if (key !== lastKey) {
+      lastKey = key;
+      if (from && tab !== 'rewrite') ask(); else if (!from) { seq++; busy = false; result = null; error = ''; }
+    }
+  });
+
+  // ---- rewrite ----
+  const LANGS = ['en', 'da', 'de', 'nl', 'sv', 'nb', 'fi', 'fr', 'es', 'pt', 'it', 'pl', 'uk', 'ru', 'ar', 'fa', 'hi', 'zh', 'ja', 'ko', 'sw', 'tl'];
+  let rwMode = $state('simple');
+  let rwLang = $state(session.user?.language === 'da' ? 'da' : 'en');
+  let rwShow = $state(session.settings?.rewriteShow || 'side');
+  let understood = $state(!!session.settings?.aiRewriteAccepted);
+  async function turnOn() {
+    if (!understood) { error = t('Tick “I understand” first.'); return; }
+    busy = true; error = '';
+    try {
+      if (!session.settings?.aiRewriteAccepted && !session.user?.isChild) { session.settings = await put('/api/me/settings', { aiRewriteAccepted: true, rewriteShow: rwShow }); }
+      const r = await post('/api/ai/rewrite', { translationId: tr.id, book, chapter, from: 1, to: 999, mode: rwMode, language: rwMode === 'translate' ? rwLang : (session.user?.language || 'en') });
+      onRewrite?.({ verses: r.verses, label: rwMode === 'translate' ? `${t('AI translation')} · ${langName(rwLang)}` : t('AI · Simpler {lang}', { lang: langName(session.user?.language || 'en') }), show: rwShow });
+    } catch (e) { error = e.message; } finally { busy = false; }
+  }
+</script>
+
+<section class="ai {mode}" aria-label={t('AI helper')}>
+  {#if mode === 'sheet'}<div class="grab" aria-hidden="true"></div>{/if}
+  <div class="row" style="gap:8px;flex-wrap:nowrap">
+    <h2>{mode === 'sheet' ? where : t('AI helper')}</h2>
+    {#if mode !== 'sheet'}<span class="where">{from ? t('{ref} selected', { ref: where }) : where}</span>{/if}
+    {#if onClose}<button type="button" class="x" aria-label={t('Close')} onclick={onClose}><Icon name="close" stroke={2} /></button>{/if}
+  </div>
+  <div role="tablist" class="tabs" class:pills={mode !== 'aside'}>
+    <button role="tab" type="button" aria-selected={tab === 'explain'} onclick={() => (tab = 'explain')}>{t('Explain')}</button>
+    <button role="tab" type="button" aria-selected={tab === 'refs'} onclick={() => (tab = 'refs')}>{t('References')}</button>
+    {#if !kids}<button role="tab" type="button" aria-selected={tab === 'rewrite'} onclick={() => (tab = 'rewrite')}>{mode === 'aside' ? t('Translate / simplify') : t('Rewrite')}</button>{/if}
+  </div>
+
+  <div class="body">
+    {#if tab !== 'rewrite'}
+      {#if busy}<p class="row note" role="status"><span class="spin"><Icon name="spinner" size={18} color="var(--accent)" stroke={2.2} /></span>{t('Thinking…')}</p>{/if}
+      {#if error}<p class="error" role="alert">{error}</p>{/if}
+      {#if result && !busy}
+        {#if result.contextFrom}<p class="note">{t('This translation comes from an API service, so the AI read the same verses in {tr}.', { tr: result.contextFrom })}</p>{/if}
+        {#if tab === 'explain'}
+          <p class="text">{result.explanation}</p>
+          {#if result.references.length}
+            <h3 class="h3">{t('Checked references')}</h3>
+            {#if mode === 'aside'}
+              <ul class="refs">{#each result.references as r}<li><a href="#ref" onclick={(e) => { e.preventDefault(); onJump?.(r); }}>{r.ref}</a><span class="clamp">{r.text}</span></li>{/each}</ul>
+            {:else}
+              <div class="chips">{#each result.references as r}<a href="#ref" class="chip" onclick={(e) => { e.preventDefault(); onJump?.(r); }}>{r.ref}</a>{/each}</div>
+            {/if}
+          {/if}
+          {#if result.goodToKnow}<h3 class="h3">{t('Good to know')}</h3><p class="text">{result.goodToKnow}</p>{/if}
+        {:else}
+          {#if !result.references.length}<p class="note">{t('No references could be checked for this passage.')}</p>{/if}
+          <ul class="refs big">{#each result.references as r}<li><a href="#ref" onclick={(e) => { e.preventDefault(); onJump?.(r); }}>{r.ref}</a><q>{r.text}</q>{#if r.note}<span>{t('Why it relates (AI):')} {r.note}</span>{/if}</li>{/each}</ul>
+        {/if}
+      {/if}
+      {#if !result && !busy && !error}<p class="note">{t('Tap a verse to ask about it, or ask about this page below.')}</p>{/if}
+    {:else}
+      {#if !tr?.rules?.aiRewrite}
+        <p class="warnbox">{tr?.source === 'apibible' ? t('Translate and simplify are off for API translations.') : t("This translation's licence does not allow changes, so the AI cannot rewrite it.")}</p>
+      {:else}
+        <label class="opt" class:sel={rwMode === 'simple'}><input type="radio" bind:group={rwMode} value="simple"><span><strong>{t('Simpler {lang}', { lang: langName(session.user?.language || 'en') })}</strong><span>{t('Same meaning in everyday words.')}</span></span></label>
+        <label class="opt" class:sel={rwMode === 'translate'}><input type="radio" bind:group={rwMode} value="translate"><span style="flex:1"><strong>{t('Translate to another language')}</strong>
+          <select class="input" aria-label={t('Language')} bind:value={rwLang} style="margin-top:8px" onclick={() => (rwMode = 'translate')}>{#each LANGS as l}<option value={l}>{langName(l)}</option>{/each}</select></span></label>
+        <label class="field">{t('Show as')}<select class="input" bind:value={rwShow}><option value="side">{t('Side by side with the original')}</option><option value="replace">{t('Replace the page')}</option></select></label>
+        <div class="warnbox" role="alert" style="display:flex;flex-direction:column;gap:10px">
+          <p class="row" style="margin:0;gap:8px;font-weight:600;font-size:14px;flex-wrap:nowrap"><Icon name="warn" size={18} stroke={2} />{t('This may not be 100% correct')}</p>
+          <p style="margin:0">{t('The AI tries to stay as close as possible to the original, but it can still get things wrong. AI pages are always marked, and the original is one tap away.')}</p>
+          <label class="check" style="color:inherit;font-weight:500"><input type="checkbox" bind:checked={understood}>{t('I understand')}</label>
+        </div>
+        {#if error}<p class="error" role="alert">{error}</p>{/if}
+        {#if rewriteOn}
+          <button type="button" class="btn2" onclick={() => onRewrite?.(null)}>{t('Show the original only')}</button>
+        {/if}
+        <button type="button" class="btn" onclick={turnOn} disabled={busy}>{busy ? t('Working… this can take a minute') : rewriteOn ? t('Make it again') : t('Turn on')}</button>
+        <p class="note">{t("Only offered when the translation's licence allows changes. {tr} is {lic}.", { tr: tr.shortName, lic: tr.license?.label ? t(tr.license.label) : t('your upload') })}</p>
+      {/if}
+    {/if}
+  </div>
+
+  {#if tab !== 'rewrite'}
+    <form class="askf" onsubmit={(e) => { e.preventDefault(); if (question.trim()) ask(question.trim()); }}>
+      <label style="flex:1"><span class="sr">{from ? t('Ask about this verse') : t('Ask about this page')}</span>
+        <input class="input" bind:value={question} placeholder={from ? t('Ask about this verse…') : t('Ask about this page…')} maxlength="500"></label>
+      <button class="send" aria-label={t('Send')} disabled={busy}><Icon name="send" size={18} stroke={2} /></button>
+    </form>
+  {/if}
+</section>
+
+<style>
+  .ai { display: flex; flex-direction: column; gap: 12px; background: var(--paper); color: var(--ink); min-height: 0; }
+  .ai.aside { padding: 18px 22px; border-left: 1px solid var(--line2); height: 100%; }
+  .ai.sheet { padding: 10px 18px 18px; border-radius: 18px 18px 0 0; box-shadow: 0 -10px 30px rgba(0,0,0,.3); max-height: 70dvh; }
+  .ai.float { padding: 16px 20px; border-radius: 14px; box-shadow: 0 16px 40px rgba(0,0,0,.35); height: 100%; }
+  .grab { align-self: center; width: 44px; height: 5px; border-radius: 99px; background: var(--line); }
+  h2 { margin: 0; font-size: 17px; font-weight: 600; white-space: nowrap; }
+  .where { margin-left: auto; font-size: 12px; color: var(--muted2); text-align: right; }
+  .x { margin-left: auto; width: 44px; height: 44px; border: 0; background: none; color: var(--ink); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; flex: none; }
+  .where + .x { margin-left: 0; }
+  .tabs { display: flex; gap: 18px; border-bottom: 1px solid var(--line2); }
+  .tabs button { font: 500 14px var(--sans); padding: 10px 4px; min-height: 44px; background: none; border: 0; border-bottom: 2px solid transparent; color: var(--muted); cursor: pointer; }
+  .tabs button[aria-selected='true'] { font-weight: 600; color: var(--ink); border-bottom-color: var(--accent); }
+  .tabs.pills { gap: 6px; border: 0; }
+  .tabs.pills button { flex: 1; min-height: 40px; border-radius: 99px; border: 1.5px solid var(--line); background: var(--field); font-size: 13px; }
+  .tabs.pills button[aria-selected='true'] { border-color: var(--accent); background: var(--accent); color: #fff; }
+  .body { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+  .text { margin: 0; font-size: 14px; line-height: 1.6; }
+  .refs { list-style: none; margin: 0; padding: 0; }
+  .refs li { display: flex; flex-direction: column; gap: 2px; padding: 10px 0; border-bottom: 1px solid var(--line3); font-size: 13px; line-height: 1.45; color: var(--muted); }
+  .refs a { font-weight: 600; font-size: 14px; }
+  .clamp { display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .refs.big q { font-family: var(--serif); font-size: 16px; color: var(--ink); }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chip { font-size: 13px; font-weight: 600; padding: 8px 12px; border-radius: 99px; background: var(--accent-soft); text-decoration: none; min-height: 36px; display: inline-flex; align-items: center; }
+  .askf { display: flex; gap: 8px; }
+  .send { flex: none; width: 44px; height: 44px; border-radius: 8px; border: 0; background: var(--accent); color: #fff; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+  .opt { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border: 1.5px solid var(--line); border-radius: 10px; background: var(--field); cursor: pointer; }
+  .opt.sel { border: 2px solid var(--accent); }
+  .opt input { accent-color: var(--accent); width: 18px; height: 18px; margin: 2px 0 0; flex: none; }
+  .opt strong { display: block; font-size: 15px; } .opt span span { font-size: 13px; color: var(--muted); }
+</style>

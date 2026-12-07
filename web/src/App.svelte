@@ -1,0 +1,58 @@
+<script>
+  import { onMount } from 'svelte';
+  import { route, navigate, match } from './lib/router.svelte.js';
+  import { session, refresh } from './lib/session.svelte.js';
+  import Setup from './pages/Setup.svelte';
+  import Signup from './pages/Signup.svelte';
+  import Invite from './pages/Invite.svelte';
+  import Login from './pages/Login.svelte';
+  import Reader from './pages/Reader.svelte';
+  import Translations from './pages/Translations.svelte';
+  import Upload from './pages/Upload.svelte';
+  import Settings from './pages/Settings.svelte';
+  import Family from './pages/Family.svelte';
+  import AdminUsers from './pages/admin/Users.svelte';
+  import AdminSources from './pages/admin/Sources.svelte';
+  import AdminAudio from './pages/admin/Audio.svelte';
+  import AdminGroups from './pages/admin/Groups.svelte';
+  import AdminApi from './pages/admin/Api.svelte';
+
+  let error = $state('');
+  onMount(async () => { try { await refresh(); } catch (e) { error = e.message; } });
+
+  const PUBLIC = ['/login', '/signup', '/setup'];
+  const view = $derived.by(() => {
+    if (!session.loaded) return { c: null };
+    const s = session.status;
+    const p = route.path;
+    if (!s.setupDone) return { c: Setup };
+    let m;
+    if ((m = match('/join/:code', p))) return { c: Invite, props: { code: m.code } };
+    if (!session.user) {
+      if (p === '/signup' && s.mode === 'public') return { c: Signup };
+      return { c: Login };
+    }
+    if (p === '/' || PUBLIC.includes(p)) return { redirect: '/read' };
+    if (p === '/read') return { c: Reader };
+    if (p === '/translations') return { c: Translations };
+    if (p === '/upload') return { c: Upload };
+    if ((m = match('/upload/:id', p))) return { c: Upload, props: { id: m.id } };
+    if (p === '/settings') return { c: Settings };
+    if (p === '/family') return { c: Family };
+    if (p.startsWith('/admin') && session.user.role !== 'admin') return { redirect: '/read' };
+    if (p === '/admin' || p === '/admin/users') return { c: AdminUsers };
+    if (p === '/admin/sources') return { c: AdminSources };
+    if (p === '/admin/audio') return { c: AdminAudio };
+    if (p === '/admin/groups') return { c: AdminGroups };
+    if (p === '/admin/api') return { c: AdminApi };
+    return { redirect: '/read' };
+  });
+  $effect(() => { if (view.redirect) navigate(view.redirect, { replace: true }); });
+</script>
+
+{#if error}
+  <p class="error" style="margin:24px">{error}</p>
+{:else if view.c}
+  {@const C = view.c}
+  <C {...(view.props || {})} />
+{/if}
