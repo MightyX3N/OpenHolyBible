@@ -5,7 +5,7 @@ import { requireUser, effective, usageToday, addUsage } from '../auth.js';
 import { listForUser, getTranslation, canRead, booksOf, chapter, describe, rules, saveBooks } from '../services/translations.js';
 import { explain, rewrite, aiEnabled, classifyUpload } from '../services/ai.js';
 import { recordingsFor, recordingFile, voicesForTranslation, verseAudio, cachedVerse, audioConfig, queueInfo } from '../services/audio.js';
-import { extractPages, splitBible, splitDocument, samplesForCheck, parseChapterEdit } from '../services/pdf.js';
+import { extractPages, splitBible, splitDocument, samplesForCheck, parseChapterEdit, SPLIT_VERSION } from '../services/pdf.js';
 import { emit } from '../services/webhooks.js';
 import { server } from './accounts.js';
 
@@ -252,6 +252,15 @@ export default async function reading(app) {
     return { ok: true };
   });
 
+  // split and check the PDF again with the current version (it replaces the stored split, including hand fixes)
+  app.post('/api/uploads/:id/recheck', async (req, reply) => {
+    const t = getTranslation(req.params.id);
+    if (!t || t.source !== 'upload' || (t.owner_id !== req.user.id && req.user.role !== 'admin')) return reply.code(404).send({ error: 'Upload not found.' });
+    if (t.status === 'processing') return { ok: true };
+    if (!recheckUpload(t.id)) return reply.code(410).send({ error: 'The PDF file of this upload is no longer on the server. Upload it again.' });
+    return { ok: true };
+  });
+
   app.delete('/api/uploads/:id', async (req, reply) => {
     const t = getTranslation(req.params.id);
     if (!t || t.source !== 'upload' || (t.owner_id !== req.user.id && req.user.role !== 'admin')) return reply.code(404).send({ error: 'Upload not found.' });
@@ -262,6 +271,24 @@ export default async function reading(app) {
 }
 
 const uploadState = new Map();
+
+/** Split and check a stored upload again. Returns false when its PDF is gone. */
+export function recheckUpload(id) {
+  const file = path.join(DATA_DIR, 'uploads', `${id}.pdf`);
+  if (!fs.existsSync(file)) return false;
+  db.prepare("UPDATE translations SET status = 'processing', error = NULL, ai_check = NULL, ai_check_note = NULL WHERE id = ?").run(id);
+  processUpload(id, file);
+  return true;
+}
+
+/** At start-up: uploads that were not saved yet (or were cut off by a restart) and were split by an older version are checked again, one at a time. */
+export async function recheckOldUploads() {
+  const old = db.prepare("SELECT id FROM translations WHERE source = 'upload' AND split_version < ? AND status IN ('review', 'error', 'processing') ORDER BY created_at DESC").all(SPLIT_VERSION)
+    .filter(({ id }) => fs.existsSync(path.join(DATA_DIR, 'uploads', `${id}.pdf`)));
+  // show them all as being checked right away (newest first), so nobody acts on an old result meanwhile
+  for (const { id } of old) { db.prepare("UPDATE translations SET status = 'processing', error = NULL, ai_check = NULL, ai_check_note = NULL WHERE id = ?").run(id); uploadState.set(id, { step: 'waiting' }); }
+  for (const { id } of old) await processUpload(id, path.join(DATA_DIR, 'uploads', `${id}.pdf`));
+}
 /** "Mere Christianity" → "Mere Christianity", long names → their first words or initials, at most 20 characters */
 function shortName(name) {
   const n = String(name).trim();
@@ -306,7 +333,7 @@ async function processUpload(id, file) {
       ? `The app found ${books.length} Bible book name(s) as headings (${books.slice(0, 8).map((b) => b.name).join(', ')}${books.length > 8 ? ', …' : ''}), ${books.reduce((n, b) => n + b.chapters.length, 0)} chapters and ${verseCount} verses numbered in order.`
       : 'The app found no Bible book names, chapters or numbered verses.';
     if (aiEnabled()) { try { check = await classifyUpload(samplesForCheck(text), structure); } catch (e) { check = { result: 'unclear', note: `The AI check failed: ${e.message}` }; } }
-    db.prepare("UPDATE translations SET ai_check = ?, ai_check_note = ?, status = 'review' WHERE id = ?").run(check.result, check.note, id);
+    db.prepare("UPDATE translations SET ai_check = ?, ai_check_note = ?, status = 'review', split_version = ? WHERE id = ?").run(check.result, check.note, SPLIT_VERSION, id);
     const t = getTranslation(id);
     emit('upload.checked', { id, ownerId: t?.owner_id, result: check.result });
     st.step = 'done';

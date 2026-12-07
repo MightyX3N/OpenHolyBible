@@ -74,6 +74,20 @@ export async function extractPages(file, onProgress = () => {}) {
   return { pages, ocrPages, pageCount: doc.numPages };
 }
 
+/** Small clean-ups of text taken from a PDF layout. */
+export function tidy(t) {
+  return t
+    .replace(/\s+([.,;:!?’”)\]])/g, '$1') // small capitals ("LORD") leave a space before punctuation
+    .replace(/(\p{L}) '(s)\b/gu, "$1'$2") // "Lord 's"
+    .replace(/(\p{L})\s+\d{1,2}\s*(?=[.,;:!?])/gu, '$1') // a footnote number left before punctuation ("grave 1 ?")
+    .replace(/([:;])(?=\p{Lu})/gu, '$1 ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+/** Raised whenever the splitting gets better, so uploads checked by an older version are checked again. */
+export const SPLIT_VERSION = 3;
+
 // verses that many modern translations leave out of the text (they are in footnotes), so a gap there is expected
 const OFTEN_LEFT_OUT = new Set(['MAT.17.21', 'MAT.18.11', 'MAT.23.14', 'MRK.7.16', 'MRK.9.44', 'MRK.9.46', 'MRK.11.26', 'MRK.15.28', 'LUK.17.36',
   'LUK.23.17', 'JHN.5.4', 'ACT.8.37', 'ACT.15.34', 'ACT.24.7', 'ACT.28.29', 'ROM.16.24']);
@@ -104,7 +118,7 @@ export function splitBible(text, { ocr = false } = {}) {
   const addText = (t) => {
     t = t.replace(/\u0001/g, ' ').trim(); if (!t || !chapter || !chapter.content.length) return;
     const last = chapter.content[chapter.content.length - 1];
-    last.text = last.text ? `${last.text} ${t}` : t;
+    last.text = tidy(last.text ? `${last.text} ${t}` : t);
   };
   function flush() {
     if (!book) { buf = []; return; }
@@ -155,11 +169,15 @@ export function splitBible(text, { ocr = false } = {}) {
         expect = 2; pos = at + m[2].length;
         continue;
       }
+      // verses many translations leave out (Mark 9:44 …): a gap over them is expected, also in what follows
+      const leftOut = (from, to) => { for (let v = from; v <= to; v++) if (!OFTEN_LEFT_OUT.has(`${book.id}.${chapter?.number}.${v}`)) return false; return from <= to; };
+      const nextAfter = (v) => { let x = v + 1; while (leftOut(x, x)) x++; return x; };
       if (n === expect) isVerse = true;
+      else if (digits && n > expect && chapter && chapter.content.length && leftOut(expect, n - 1)) isVerse = true;
       else if (digits && n > expect && n <= expect + 2 && chapter && chapter.content.length) {
         // resync after a missed number, but only when the numbers after it carry on from it
         const nums = nextNums();
-        if (!nums.length || nums[0] === n + 1) isVerse = true;
+        if (!nums.length || nums[0] === nextAfter(n)) isVerse = true;
       }
       if (!isVerse) continue;
       addText(stream.slice(pos, at));

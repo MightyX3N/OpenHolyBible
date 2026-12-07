@@ -1,5 +1,9 @@
 // Danish interface text. Key = the English text used in t().
 export default {
+ "Waiting to be checked again with the newest version…": "Venter på at blive tjekket igen med den nyeste version…",
+ "Check again": "Tjek igen",
+ "Split and check this PDF again with the newest version? Changes you made with “Fix split” are replaced.": "Opdel og tjek denne PDF igen med den nyeste version? Rettelser du har lavet med “Ret opdeling” bliver erstattet.",
+ "The PDF file of this upload is no longer on the server. Upload it again.": "PDF-filen til denne upload findes ikke længere på serveren. Upload den igen.",
  "{n} more": "{n} mere",
  "Not in this translation, like in many modern ones (usually given in a footnote): {list}": "Ikke med i denne oversættelse, som i mange nyere (står som regel i en fodnote): {list}",
  "How it will read": "Sådan bliver den at læse",
@@ -309,7 +313,7 @@ export default {
  "Log out": "Log ud",
  "Log out on all devices": "Log ud på alle enheder",
  "Log out on all devices, including this one?": "Log ud på alle enheder, også denne?",
- "Looks like a commentary, devotional or study notes. You can still save it, marked with a warning.": "Ligner en kommentar, andagtsbog eller studienoter. Du kan stadig gemme den, markeret med en advarsel.",
+ "A Christian book, commentary, devotional or study notes. You can still save it, marked with a warning.": "En kristen bog, kommentar, andagtsbog eller studienoter. Du kan stadig gemme den, markeret med en advarsel.",
  "MP3 files": "MP3-filer",
  "MP3 files per chapter, named by chapter number (1.mp3, 2.mp3 …).": "MP3-filer pr. kapitel, navngivet efter kapitelnummer (1.mp3, 2.mp3 …).",
  "Make it again": "Lav den igen",

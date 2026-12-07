@@ -220,6 +220,7 @@ const MIGRATIONS = [
   `,
   `ALTER TABLE bookmarks ADD COLUMN color TEXT;`,
   `ALTER TABLE translations ADD COLUMN kind TEXT NOT NULL DEFAULT 'bible';`,
+  `ALTER TABLE translations ADD COLUMN split_version INTEGER NOT NULL DEFAULT 0;`,
 ];
 
 db.exec('CREATE TABLE IF NOT EXISTS _migrations (n INTEGER PRIMARY KEY)');

@@ -8,7 +8,7 @@ import fstatic from '@fastify/static';
 import { db } from './db.js';
 import { userFromRequest } from './auth.js';
 import accounts from './routes/accounts.js';
-import reading from './routes/reading.js';
+import reading, { recheckOldUploads } from './routes/reading.js';
 import admin from './routes/admin.js';
 import external from './routes/external.js';
 import { startWebhookWorker } from './services/webhooks.js';
@@ -47,7 +47,9 @@ if (fs.existsSync(PUBLIC)) {
 loadBookNamesIntoParser();
 startWebhookWorker();
 resumeJobs();
-db.prepare("UPDATE translations SET status = 'error', error = 'The server restarted during download. Try again.' WHERE status IN ('downloading', 'processing')").run();
+db.prepare("UPDATE translations SET status = 'error', error = 'The server restarted during download. Try again.' WHERE status IN ('downloading', 'processing') AND source != 'upload'").run();
+db.prepare("UPDATE translations SET split_version = 0 WHERE source = 'upload' AND status = 'processing'").run(); // cut off by a restart: check again
+recheckOldUploads().catch(() => {});
 
 const port = +process.env.PORT || 8080;
 await app.listen({ port, host: '0.0.0.0' });

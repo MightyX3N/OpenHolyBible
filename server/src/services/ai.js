@@ -211,9 +211,9 @@ export async function classifyUpload(samples, structure = '') {
   const sys = `You check files uploaded to a Bible reading app. Decide what the text is.
 Return ONLY JSON: {"result": "bible" | "bible_related" | "not_bible" | "unclear", "note": string}
 - "bible": the text itself is Scripture — a Bible translation or part of one (one or more books with chapters and numbered verses), in any language. Old or unusual wording is still Scripture.
-- "bible_related": about the Bible but not a Bible (commentary, devotional, study notes, children's retelling, sermons).
-- "not_bible": clearly something else.
-- "unclear": you cannot tell.
+- "bible_related": not Scripture itself, but Christian or Bible-connected writing: theology, apologetics (for example books by C. S. Lewis), devotionals, commentaries, study notes, sermons, hymns, prayer books, catechisms, church history, Christian biographies, children's Bible stories. Talk about God, Christ, faith or the Bible means "bible_related", not "not_bible".
+- "not_bible": unrelated to the Bible and the Christian faith (a recipe or cookbook, a novel with no faith theme, a manual, an invoice). Text that never mentions God, Christ, faith, church or the Bible is "not_bible".
+- "unclear": only when you truly cannot tell what the text is (garbled, empty, or too little text). If you can say what it is, choose one of the others.
 "note": one short sentence explaining why, in English.`;
   const user = `${structure ? `What the app detected: ${structure}\n\n` : ''}Text samples from the file:\n\n${samples.join('\n\n---\n\n').slice(0, 6000)}`;
   const raw = await chat([{ role: 'system', content: sys }, { role: 'user', content: user }], { json: true, maxTokens: 200 });

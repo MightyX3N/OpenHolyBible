@@ -3,7 +3,7 @@
   import Topbar from '../components/Topbar.svelte';
   import Dialog from '../components/Dialog.svelte';
   import Icon from '../lib/Icon.svelte';
-  import { api, get, put } from '../lib/api.js';
+  import { api, get, put, post } from '../lib/api.js';
   import { session } from '../lib/session.svelte.js';
   import { navigate } from '../lib/router.svelte.js';
   import { t } from '../lib/i18n.js';
@@ -38,6 +38,12 @@
   async function save() {
     busy = true; error = '';
     try { await put(`/api/uploads/${id}`, { name, language, visibility, rightsConfirmed: rights, save: true }); navigate('/translations'); }
+    catch (e) { error = e.message; } finally { busy = false; }
+  }
+  async function recheck() {
+    if (up.status === 'ready' && !confirm(t('Split and check this PDF again with the newest version? Changes you made with “Fix split” are replaced.'))) return;
+    busy = true; error = '';
+    try { await post(`/api/uploads/${id}/recheck`); clearTimeout(timer); await load(); }
     catch (e) { error = e.message; } finally { busy = false; }
   }
   async function openEdit(b, bookName, ch) {
@@ -91,11 +97,11 @@
           <div class="row" style="gap:12px">
             <Icon name="file" size={34} color="var(--accent)" stroke={1.5} />
             <div style="flex:1 1 200px"><div style="font-weight:600">{up.name}.pdf</div>
-              <div class="note">{#if up.status === 'processing'}{up.progress?.step === 'reading' ? t('Reading page {a} of {b}…', { a: up.progress.page || 0, b: up.progress.pages || '?' }) : up.progress?.step === 'checking' ? t('The AI is checking the file…') : t('Splitting into books and verses…')}
+              <div class="note">{#if up.status === 'processing'}{up.progress?.step === 'waiting' ? t('Waiting to be checked again with the newest version…') : up.progress?.step === 'reading' ? t('Reading page {a} of {b}…', { a: up.progress.page || 0, b: up.progress.pages || '?' }) : up.progress?.step === 'checking' ? t('The AI is checking the file…') : t('Splitting into books and verses…')}
                 {:else}{up.progress?.ocrPages ? t('Text layer found · OCR used on {n} scanned pages', { n: up.progress.ocrPages }) : t('Text read from the PDF')} · {up.coverage}{/if}</div></div>
             {#if up.aiCheck}<span class="badge {CHECK[up.aiCheck].cls}">{t(CHECK[up.aiCheck].label)}</span>{/if}
           </div>
-          {#if up.status === 'error'}<p class="error">{up.error}</p>{/if}
+          {#if up.status === 'error'}<p class="error">{up.error}</p><div class="row"><button type="button" class="btn2" onclick={recheck} disabled={busy}>{t('Check again')}</button></div>{/if}
           {#if up.aiCheck && up.aiCheck !== 'bible'}
             <div class="warnbox" role="alert"><strong>{up.aiCheck === 'bible_related' ? t('This looks Bible-related, but not like an actual Bible.') : t('The AI could not match this to a Bible.')}</strong> {up.aiCheckNote} {t('It may still be something the AI does not understand, so you decide. If you keep it, it is marked with a warning.')}</div>
           {/if}
@@ -124,6 +130,7 @@
               </tbody></table></div>
             {/if}
             <div class="row" style="justify-content:flex-end">
+              <button type="button" class="btn2" style="margin-right:auto" onclick={recheck} disabled={busy}>{t('Check again')}</button>
               {#if up.books.length}<button type="button" class="btn2" onclick={() => { browse = true; browseBook = up.books[0].id; browseCh = 1; }}>{up.kind === 'document' ? t('Browse the text') : t('Browse all books')}</button>{/if}
               <button type="button" class="btn" onclick={save} disabled={busy || !up.books.length}>{t('Save to my library')}</button>
             </div>
@@ -134,7 +141,7 @@
         <h2>{t('What the AI check can say')}</h2>
         <ul class="res">
           <li class="ok"><Icon name="ok" stroke={2} /><span><strong>{t('This is a Bible')}</strong>{t('Books, chapters and verses match a Bible. Saved without warnings.')}</span></li>
-          <li class="wa"><Icon name="warn" stroke={2} /><span><strong>{t('Bible-related, not a Bible')}</strong>{t('Looks like a commentary, devotional or study notes. You can still save it, marked with a warning.')}</span></li>
+          <li class="wa"><Icon name="warn" stroke={2} /><span><strong>{t('Bible-related, not a Bible')}</strong>{t('A Christian book, commentary, devotional or study notes. You can still save it, marked with a warning.')}</span></li>
           <li class="un"><Icon name="q" stroke={2} /><span><strong>{t('Not a Bible, or unclear')}</strong>{t("The AI couldn't match it to a Bible. It may still be something it doesn't understand, so you decide.")}</span></li>
         </ul>
       </aside>
