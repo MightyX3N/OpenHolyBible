@@ -1,5 +1,14 @@
 // Danish interface text. Key = the English text used in t().
 export default {
+ "{n} more": "{n} mere",
+ "Not in this translation, like in many modern ones (usually given in a footnote): {list}": "Ikke med i denne oversættelse, som i mange nyere (står som regel i en fodnote): {list}",
+ "How it will read": "Sådan bliver den at læse",
+ "This is not laid out like a Bible, so all of it is kept as a book in {n} sections. You can read it with page turns and ask the AI helper about it.": "Den er ikke sat op som en bibel, så det hele gemmes som en bog i {n} afsnit. Du kan læse den med sidevending og spørge AI-hjælperen om den.",
+ "Section {n}": "Afsnit {n}",
+ "Browse the text": "Se teksten",
+ "Drag the page or click its edge to turn · arrow keys work too · click a verse to ask the AI": "Træk i siden eller klik på kanten for at vende · piletasterne virker også · klik på et vers for at spørge AI'en",
+ "About {ref}": "Om {ref}",
+ "Not available for API translations.": "Ikke tilgængelig for API-oversættelser.",
  "OpenBible.com recording (narrator not listed)": "Indtaling fra OpenBible.com (oplæser ikke oplyst)",
  "Open licence": "Åben licens",
  "Open licence, non-commercial": "Åben licens, ikke-kommerciel",

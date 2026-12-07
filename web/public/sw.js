@@ -1,5 +1,5 @@
 // OpenHolyBible service worker: app shell offline, chapters you have read stay readable offline.
-const SHELL = 'ohb-shell-v1';
+const SHELL = 'ohb-shell-v2';
 const DATA = 'ohb-data-v1';
 
 self.addEventListener('install', (e) => {
@@ -9,7 +9,7 @@ self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => ![SHELL, DATA].includes(k)).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
 });
 
-const DATA_RE = /^\/api\/translations(\/[^/]+\/(books|chapters\/[^/]+\/\d+))?$/;
+const DATA_RE = /^\/api\/translations(\/[^/]+\/(books|text\/[^/]+|chapters\/[^/]+\/\d+))?$/;
 
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);

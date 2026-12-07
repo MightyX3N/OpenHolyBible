@@ -4,32 +4,32 @@
   import { session } from '../lib/session.svelte.js';
   import { t, langName } from '../lib/i18n.js';
 
-  let { tr, book, bookName, chapter, from, to, pageFrom, pageTo, mode = 'aside', tab = $bindable('explain'), onClose, onJump, onRewrite, rewriteOn = false } = $props();
+  /**
+   * ai: a $state object owned by the reader page ({result, error, busy, about, askedKey, seq}), so the answer stays
+   * when pages turn or the panel is shown in another place. It only changes when a new verse is tapped or a new question is asked.
+   */
+  let { tr, book, bookName, chapter, from, to, pageFrom, pageTo, selKey = null, ai, mode = 'aside', tab = $bindable('explain'), onClose, onJump, onRewrite, rewriteOn = false } = $props();
 
-  let result = $state(null); let error = $state(''); let busy = $state(false);
   let question = $state('');
-  let lastKey = '';
   const kids = $derived(session.user?.effective?.aiStyle === 'kids');
   const where = $derived(from ? `${bookName} ${chapter}:${from}${to && to !== from ? `–${to}` : ''}` : `${bookName} ${chapter}`);
+  const result = $derived(ai.result); const error = $derived(ai.error); const busy = $derived(ai.busy);
 
-  let seq = 0;
   async function ask(q = '') {
     if (!tr) return;
-    const my = ++seq;
-    busy = true; error = '';
+    const my = ++ai.seq;
+    const range = { translationId: tr.id, book, chapter, from: from || pageFrom || 1, to: to || from || pageTo || pageFrom || 1 };
+    const about = `${bookName} ${chapter}:${range.from}${range.to !== range.from ? `–${range.to}` : ''}`;
+    ai.busy = true; ai.error = '';
     try {
-      const r = await post('/api/ai/explain', { translationId: tr.id, book, chapter, from: from || pageFrom || 1, to: to || from || pageTo || pageFrom || 1, question: q });
-      if (my !== seq) return; // a newer question was asked meanwhile
-      result = r; question = '';
-    } catch (e) { if (my === seq) error = e.message; } finally { if (my === seq) busy = false; }
+      const r = await post('/api/ai/explain', { ...range, question: q });
+      if (my !== ai.seq) return; // a newer question was asked meanwhile
+      ai.result = r; ai.about = q ? `${about} · “${q}”` : about; question = '';
+    } catch (e) { if (my === ai.seq) ai.error = e.message; } finally { if (my === ai.seq) ai.busy = false; }
   }
-  // Ask automatically only when the reader taps a verse (saves AI quota on page turns).
+  // Ask automatically only when the reader taps a new verse (saves AI quota on page turns).
   $effect(() => {
-    const key = `${tr?.id}|${book}|${chapter}|${from}|${to}`;
-    if (key !== lastKey) {
-      lastKey = key;
-      if (from && tab !== 'rewrite') ask(); else if (!from) { seq++; busy = false; result = null; error = ''; }
-    }
+    if (selKey && selKey !== ai.askedKey && tab !== 'rewrite') { ai.askedKey = selKey; ask(); }
   });
 
   // ---- rewrite ----
@@ -38,14 +38,15 @@
   let rwLang = $state(session.user?.language === 'da' ? 'da' : 'en');
   let rwShow = $state(session.settings?.rewriteShow || 'side');
   let understood = $state(!!session.settings?.aiRewriteAccepted);
+  let rwBusy = $state(false); let rwError = $state('');
   async function turnOn() {
-    if (!understood) { error = t('Tick “I understand” first.'); return; }
-    busy = true; error = '';
+    if (!understood) { rwError = t('Tick “I understand” first.'); return; }
+    rwBusy = true; rwError = '';
     try {
       if (!session.settings?.aiRewriteAccepted && !session.user?.isChild) { session.settings = await put('/api/me/settings', { aiRewriteAccepted: true, rewriteShow: rwShow }); }
       const r = await post('/api/ai/rewrite', { translationId: tr.id, book, chapter, from: 1, to: 999, mode: rwMode, language: rwMode === 'translate' ? rwLang : (session.user?.language || 'en') });
       onRewrite?.({ verses: r.verses, label: rwMode === 'translate' ? `${t('AI translation')} · ${langName(rwLang)}` : t('AI · Simpler {lang}', { lang: langName(session.user?.language || 'en') }), show: rwShow });
-    } catch (e) { error = e.message; } finally { busy = false; }
+    } catch (e) { rwError = e.message; } finally { rwBusy = false; }
   }
 </script>
 
@@ -67,6 +68,7 @@
       {#if busy}<p class="row note" role="status"><span class="spin"><Icon name="spinner" size={18} color="var(--accent)" stroke={2.2} /></span>{t('Thinking…')}</p>{/if}
       {#if error}<p class="error" role="alert">{error}</p>{/if}
       {#if result && !busy}
+        {#if ai.about}<p class="about">{t('About {ref}', { ref: ai.about })}</p>{/if}
         {#if result.contextFrom}<p class="note">{t('This translation comes from an API service, so the AI read the same verses in {tr}.', { tr: result.contextFrom })}</p>{/if}
         {#if tab === 'explain'}
           <p class="text">{result.explanation}</p>
@@ -98,11 +100,11 @@
           <p style="margin:0">{t('The AI tries to stay as close as possible to the original, but it can still get things wrong. AI pages are always marked, and the original is one tap away.')}</p>
           <label class="check" style="color:inherit;font-weight:500"><input type="checkbox" bind:checked={understood}>{t('I understand')}</label>
         </div>
-        {#if error}<p class="error" role="alert">{error}</p>{/if}
+        {#if rwError}<p class="error" role="alert">{rwError}</p>{/if}
         {#if rewriteOn}
           <button type="button" class="btn2" onclick={() => onRewrite?.(null)}>{t('Show the original only')}</button>
         {/if}
-        <button type="button" class="btn" onclick={turnOn} disabled={busy}>{busy ? t('Working… this can take a minute') : rewriteOn ? t('Make it again') : t('Turn on')}</button>
+        <button type="button" class="btn" onclick={turnOn} disabled={rwBusy}>{rwBusy ? t('Working… this can take a minute') : rewriteOn ? t('Make it again') : t('Turn on')}</button>
         <p class="note">{t("Only offered when the translation's licence allows changes. {tr} is {lic}.", { tr: tr.shortName, lic: tr.license?.label ? t(tr.license.label) : t('your upload') })}</p>
       {/if}
     {/if}
@@ -135,6 +137,7 @@
   .tabs.pills button[aria-selected='true'] { border-color: var(--accent); background: var(--accent); color: #fff; }
   .body { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
   .text { margin: 0; font-size: 14px; line-height: 1.6; }
+  .about { margin: 0; font-size: 12px; font-weight: 600; color: var(--accent); }
   .refs { list-style: none; margin: 0; padding: 0; }
   .refs li { display: flex; flex-direction: column; gap: 2px; padding: 10px 0; border-bottom: 1px solid var(--line3); font-size: 13px; line-height: 1.45; color: var(--muted); }
   .refs a { font-weight: 600; font-size: 14px; }

@@ -5,7 +5,7 @@ import { requireUser, effective, usageToday, addUsage } from '../auth.js';
 import { listForUser, getTranslation, canRead, booksOf, chapter, describe, rules, saveBooks } from '../services/translations.js';
 import { explain, rewrite, aiEnabled, classifyUpload } from '../services/ai.js';
 import { recordingsFor, recordingFile, voicesForTranslation, verseAudio, cachedVerse, audioConfig, queueInfo } from '../services/audio.js';
-import { extractPages, splitBible, samplesForCheck, parseChapterEdit } from '../services/pdf.js';
+import { extractPages, splitBible, splitDocument, samplesForCheck, parseChapterEdit } from '../services/pdf.js';
 import { emit } from '../services/webhooks.js';
 import { server } from './accounts.js';
 
@@ -34,6 +34,23 @@ export default async function reading(app) {
       const book = db.prepare('SELECT name, chapters FROM books WHERE translation_id = ? AND book_id = ?').get(t.id, req.params.book);
       return { translation: describe(t), book: req.params.book, bookName: book?.name, chapters: book?.chapters, chapter: +req.params.ch, verses };
     } catch (e) { return reply.code(502).send({ error: e.message }); }
+  });
+
+  // a whole Bible book at once, so the reader can lay chapters out one after another like a printed Bible
+  app.get('/api/translations/:id/text/:book', async (req, reply) => {
+    const t = readable(req, reply, req.params.id); if (!t) return;
+    if (t.source === 'apibible') return reply.code(400).send({ error: 'Not available for API translations.' });
+    const book = db.prepare('SELECT name, chapters FROM books WHERE translation_id = ? AND book_id = ?').get(t.id, req.params.book);
+    if (!book) return reply.code(404).send({ error: 'Not found.' });
+    const rows = db.prepare('SELECT chapter, verse, text, heading, para FROM verses WHERE translation_id = ? AND book_id = ? ORDER BY chapter, verse').all(t.id, req.params.book);
+    const chapters = [];
+    for (const r of rows) {
+      let c = chapters[chapters.length - 1];
+      if (!c || c.chapter !== r.chapter) { c = { chapter: r.chapter, verses: [] }; chapters.push(c); }
+      c.verses.push({ verse: r.verse, text: r.text, heading: r.heading, para: r.para });
+    }
+    reply.header('cache-control', 'private, max-age=300');
+    return { book: req.params.book, bookName: book.name, chapters };
   });
 
   app.get('/api/translations/:id/search', async (req, reply) => {
@@ -229,7 +246,9 @@ export default async function reading(app) {
     const vis = visibility === 'server' && (req.user.role === 'admin' || s.uploads?.visibility === 'server') ? 'server' : 'private';
     db.prepare(`UPDATE translations SET name = COALESCE(?, name), short_name = COALESCE(?, short_name), language = COALESCE(?, language), visibility = ?,
       rights_confirmed = COALESCE(?, rights_confirmed), status = CASE WHEN ? AND status = 'review' THEN 'ready' ELSE status END WHERE id = ?`)
-      .run(name?.slice(0, 80) || null, name?.slice(0, 12) || null, language || null, vis, rightsConfirmed === undefined ? null : (rightsConfirmed ? 1 : 0), save ? 1 : 0, t.id);
+      .run(name?.slice(0, 80) || null, name ? shortName(name) : null, language || null, vis, rightsConfirmed === undefined ? null : (rightsConfirmed ? 1 : 0), save ? 1 : 0, t.id);
+    // a book that is not a Bible is shown under its own name
+    if (name && t.kind === 'document') db.prepare("UPDATE books SET name = ? WHERE translation_id = ? AND book_id = 'DOC'").run(name.slice(0, 80), t.id);
     return { ok: true };
   });
 
@@ -243,6 +262,15 @@ export default async function reading(app) {
 }
 
 const uploadState = new Map();
+/** "Mere Christianity" → "Mere Christianity", long names → their first words or initials, at most 20 characters */
+function shortName(name) {
+  const n = String(name).trim();
+  if (n.length <= 20) return n;
+  const words = n.split(/[\s_-]+/).filter(Boolean);
+  let out = '';
+  for (const w of words) { if ((out ? `${out} ${w}` : w).length > 20) break; out = out ? `${out} ${w}` : w; }
+  return out || n.slice(0, 20);
+}
 async function processUpload(id, file) {
   const st = { step: 'reading', page: 0, pages: 0, ocrPages: 0 };
   uploadState.set(id, st);
@@ -250,7 +278,12 @@ async function processUpload(id, file) {
     const { pages, ocrPages, pageCount } = await extractPages(file, (i, n, o) => { st.page = i; st.pages = n; st.ocrPages = o; });
     st.step = 'splitting'; st.ocrPages = ocrPages; st.pages = pageCount;
     const text = pages.join('\n');
-    const { books, problems } = splitBible(text, { ocr: ocrPages > 0 });
+    let { books, problems } = splitBible(text, { ocr: ocrPages > 0 });
+    // if most of the text did not end up in verses, it is not laid out as a Bible: keep all of it as a readable book
+    const inVerses = books.reduce((n, b) => n + b.chapters.reduce((m, c) => m + c.content.reduce((k, v) => k + v.text.length, 0), 0), 0);
+    const kind = inVerses >= text.replace(/\s+/g, ' ').length * 0.5 ? 'bible' : 'document';
+    if (kind === 'document') { ({ books } = splitDocument(pages, getTranslation(id)?.name || 'Document')); problems = []; }
+    db.prepare('UPDATE translations SET kind = ? WHERE id = ?').run(kind, id);
     // compare verse counts with a translation already on the server
     const ref = db.prepare("SELECT id FROM translations WHERE source = 'helloao' AND status = 'ready' ORDER BY CASE source_id WHEN 'BSB' THEN 0 ELSE 1 END LIMIT 1").get();
     if (ref) {
@@ -263,11 +296,13 @@ async function processUpload(id, file) {
     st.problems = problems;
     saveBooks(id, books.map((b) => ({ id: b.id, name: b.name, ord: b.ord, chapters: b.chapters })));
     const hasOT = books.some((b) => b.id === 'GEN'); const hasNT = books.some((b) => b.id === 'MAT');
-    db.prepare('UPDATE translations SET coverage = ? WHERE id = ?').run(hasOT && hasNT ? 'Full Bible' : hasNT ? 'New Testament' : hasOT ? 'Old Testament' : `${books.length} books`, id);
+    db.prepare('UPDATE translations SET coverage = ? WHERE id = ?').run(kind === 'document' ? 'Book' : hasOT && hasNT ? 'Full Bible' : hasNT ? 'New Testament' : hasOT ? 'Old Testament' : `${books.length} books`, id);
     st.step = 'checking';
     let check = { result: 'unclear', note: 'The AI helper is turned off, so the file was not checked.' };
     const verseCount = books.reduce((n, b) => n + b.chapters.reduce((m, c) => m + c.content.length, 0), 0);
-    const structure = books.length
+    const structure = kind === 'document'
+      ? `The app found no Bible layout (book names with numbered chapters and verses) in most of the text; it reads as ${books[0]?.chapters.length || 0} sections of plain paragraphs.`
+      : books.length
       ? `The app found ${books.length} Bible book name(s) as headings (${books.slice(0, 8).map((b) => b.name).join(', ')}${books.length > 8 ? ', …' : ''}), ${books.reduce((n, b) => n + b.chapters.length, 0)} chapters and ${verseCount} verses numbered in order.`
       : 'The app found no Bible book names, chapters or numbered verses.';
     if (aiEnabled()) { try { check = await classifyUpload(samplesForCheck(text), structure); } catch (e) { check = { result: 'unclear', note: `The AI check failed: ${e.message}` }; } }

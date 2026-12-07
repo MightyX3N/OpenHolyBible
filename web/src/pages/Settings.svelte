@@ -84,7 +84,7 @@
             <div class="note">{t('Where you stopped. Saved to your profile, so it follows you to every device.')}</div></div>
             <a class="btn" href="/read">{t('Continue reading')}</a></div>
           <label class="field">{t('Default translation')}<select class="input" value={s.defaultTranslation || ''} onchange={(e) => set({ defaultTranslation: e.target.value })}>
-            <option value="">{t('The first one available')}</option>{#each translations as x}<option value={x.id}>{x.name} ({x.shortName})</option>{/each}</select></label>
+            <option value="">{t('The first one available')}</option>{#each translations as x}<option value={x.id}>{x.name}{x.shortName && x.shortName !== x.name ? ` (${x.shortName})` : ''}</option>{/each}</select></label>
           <div class="row"><button type="button" class="btn2" onclick={() => openMarks('all')}>{t('Bookmarks')}</button><button type="button" class="btn2" onclick={() => openMarks('notes')}>{t('Highlights and notes')}</button>
             <a class="btn2" href="/api/me/export" download>{t('Export my data')}</a></div>
         </section>

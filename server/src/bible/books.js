@@ -51,7 +51,7 @@ const ALIASES = {
   '3JN': ['3 john', '3 jn', '3 johannesbrev', '3 joh'], JUD: ['jude', 'jud', 'judasbrev', 'judas'], REV: ['rev', 'revelations', 'rv', 'åbenbaringen', 'åb', 'johannes’ åbenbaring'],
 };
 
-const norm = (s) => s.toLowerCase().replace(/\./g, '').replace(/^(i{1,3})\s+/, (m, r) => `${r.length} `).replace(/^(first|second|third)\s+/, (m, w) => `${{ first: 1, second: 2, third: 3 }[w]} `).replace(/\s+/g, ' ').trim();
+const norm = (s) => s.toLowerCase().replace(/\./g, '').replace(/^([1-3])\s*(st|nd|rd|th|e|en|ste|ma|ère|er|º)\s+/, '$1 ').replace(/^(i{1,3})\s+/, (m, r) => `${r.length} `).replace(/^(first|second|third)\s+/, (m, w) => `${{ first: 1, second: 2, third: 3 }[w]} `).replace(/\s+/g, ' ').trim();
 
 const NAME_INDEX = new Map();
 for (const b of BOOKS) {

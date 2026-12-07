@@ -161,7 +161,7 @@ export function describe(t) {
     id: t.id, source: t.source, name: t.name, shortName: t.short_name, language: t.language, languageName: t.language_name,
     direction: t.direction, license: licenseOf(t), licenseUrl: t.license_url, licenseNotice: t.license_notice, status: t.status, error: t.error,
     coverage: t.coverage, rules: rules(t), ownerId: t.owner_id, visibility: t.visibility, aiCheck: t.ai_check, aiCheckNote: t.ai_check_note,
-    rightsConfirmed: !!t.rights_confirmed,
+    rightsConfirmed: !!t.rights_confirmed, kind: t.kind || 'bible',
   };
 }
 

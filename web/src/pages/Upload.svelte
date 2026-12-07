@@ -64,6 +64,8 @@
     unclear: { cls: 'b-grey', label: 'AI check: not a Bible, or unclear' },
   };
   const LANGS = [['eng', 'English'], ['dan', 'Dansk'], ['deu', 'Deutsch'], ['nld', 'Nederlands'], ['swe', 'Svenska'], ['nor', 'Norsk'], ['fra', 'Français'], ['spa', 'Español'], ['por', 'Português'], ['ita', 'Italiano'], ['pol', 'Polski']];
+  const realProblems = $derived((up?.problems || []).filter((p) => !p.omitted));
+  const leftOut = $derived((up?.problems || []).filter((p) => p.omitted));
 </script>
 
 <div class="app"><Topbar />
@@ -105,18 +107,24 @@
                 {#if session.user?.role === 'admin' || session.status}<option value="server">{t('Everyone on this server')}</option>{/if}</select></label>
             </div>
             <label class="check"><input type="checkbox" bind:checked={rights}>{t('I hold the rights to this text (needed for AI rewrite, AI voice and locking it to groups that can be bought)')}</label>
+            {#if up.kind === 'document'}
+              <h2 style="margin:4px 0 0;font-size:15px">{t('How it will read')}</h2>
+              <p class="note">{t('This is not laid out like a Bible, so all of it is kept as a book in {n} sections. You can read it with page turns and ask the AI helper about it.', { n: up.books[0]?.chapters || 0 })}</p>
+            {:else}
             <h2 style="margin:4px 0 0;font-size:15px">{t('Spot check the verse split')}</h2>
-            {#if up.problems?.length}<p class="note" style="color:var(--warn2)">{up.problems.slice(0, 4).map((p) => p.message).join(' · ')}{up.problems.length > 4 ? ' …' : ''}</p>{/if}
+            {/if}
+            {#if realProblems.length}<p class="note" style="color:var(--warn2)">{realProblems.slice(0, 4).map((p) => p.message).join(' · ')}{realProblems.length > 4 ? ` · ${t('{n} more', { n: realProblems.length - 4 })}` : ''}</p>{/if}
+            {#if leftOut.length}<p class="note">{t('Not in this translation, like in many modern ones (usually given in a footnote): {list}', { list: leftOut.map((p) => p.message).join(', ') })}</p>{/if}
             {#if !up.books.length}<p class="warnbox">{t('No books, chapters or verses were found. The file may not be a Bible, or its layout is unusual.')}</p>{/if}
             {#if up.spot.length}
               <div class="scrollx" style="border:1px solid var(--line3);border-radius:8px"><table class="t"><tbody>
-                {#each up.spot as s}<tr><th scope="row" style="font-size:13px;text-transform:none;letter-spacing:0;color:var(--ink);vertical-align:top">{s.bookName} {s.chapter}:{s.verse}</th>
+                {#each up.spot as s}<tr><th scope="row" style="font-size:13px;text-transform:none;letter-spacing:0;color:var(--ink);vertical-align:top">{up.kind === 'document' ? t('Section {n}', { n: s.chapter }) : `${s.bookName} ${s.chapter}:${s.verse}`}</th>
                   <td style="font-family:var(--serif);font-size:17px;line-height:1.45">{s.text}</td>
-                  <td style="text-align:right"><button type="button" class="small" style="color:var(--accent);border:0;background:none" onclick={() => openEdit(s.book, s.bookName, s.chapter)}>{t('Fix split')}</button></td></tr>{/each}
+                  <td style="text-align:right">{#if up.kind !== 'document'}<button type="button" class="small" style="color:var(--accent);border:0;background:none" onclick={() => openEdit(s.book, s.bookName, s.chapter)}>{t('Fix split')}</button>{/if}</td></tr>{/each}
               </tbody></table></div>
             {/if}
             <div class="row" style="justify-content:flex-end">
-              {#if up.books.length}<button type="button" class="btn2" onclick={() => { browse = true; browseBook = up.books[0].id; browseCh = 1; }}>{t('Browse all books')}</button>{/if}
+              {#if up.books.length}<button type="button" class="btn2" onclick={() => { browse = true; browseBook = up.books[0].id; browseCh = 1; }}>{up.kind === 'document' ? t('Browse the text') : t('Browse all books')}</button>{/if}
               <button type="button" class="btn" onclick={save} disabled={busy || !up.books.length}>{t('Save to my library')}</button>
             </div>
           {/if}

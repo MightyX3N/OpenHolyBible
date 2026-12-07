@@ -32,8 +32,9 @@
   }
 
   let pollQ;
+  let carryOn = false; // the chapter ended: start the next chapter when it arrives
   async function playVerse(i) {
-    if (!verses[i]) { playing = false; onVerse?.(null); onChapterEnd?.(); return; }
+    if (!verses[i]) { playing = false; onVerse?.(null); carryOn = !!onChapterEnd?.(); return; }
     verseIdx = i; onVerse?.(verses[i].verse); error = '';
     prefetch(i);
     preparing = true;
@@ -75,7 +76,7 @@
     audio.pause(); playing = true; playVerse(i);
   }
   function ended() {
-    if (isRec) { playing = false; if (autoTurn) onChapterEnd?.(true); return; }
+    if (isRec) { playing = false; if (autoTurn) carryOn = !!onChapterEnd?.(true); return; }
     if (playing) playVerse(verseIdx + 1);
   }
   function seek(e) {
@@ -89,7 +90,8 @@
   $effect(() => {
     const k = `${tr?.id}|${book}|${chapter}|${source?.type}|${source?.id}`;
     if (k !== key) {
-      const wasPlaying = playing || (key === '' && autostart);
+      const wasPlaying = playing || carryOn || (key === '' && autostart);
+      carryOn = false;
       key = k; prefetched.forEach((p) => p.then((u) => URL.revokeObjectURL(u)).catch(() => {})); prefetched.clear();
       if (audio) { audio.pause(); audio.removeAttribute('src'); }
       verseIdx = 0; cur = 0; dur = 0; playing = false;
@@ -103,7 +105,7 @@
 <audio bind:this={audio} onended={ended} ontimeupdate={() => { cur = audio.currentTime; dur = audio.duration || 0; }} onwaiting={() => isRec && (preparing = true)} onplaying={() => (preparing = false)} preload="none"></audio>
 
 {#if variant === 'bar'}
-  <section class="bar" aria-label={t('Read aloud')}>
+  <section class="playerbar" aria-label={t('Read aloud')}>
     <div class="info">
       {#if preparing && !isRec}
         <span class="row" role="status" style="gap:8px;flex-wrap:nowrap"><span class="spin"><Icon name="spinner" size={18} color="var(--accent)" stroke={2.2} /></span><strong>{t('Preparing audio…')}</strong></span>
@@ -153,11 +155,11 @@
 {/if}
 
 <style>
-  .bar { background: var(--paper); border-top: 1px solid var(--line2); padding: 12px var(--pad); display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+  .playerbar { background: var(--paper); border-top: 1px solid var(--line2); padding: 12px var(--pad); display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
   .info { flex: 1 1 220px; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
   .info strong { font-size: 15px; }
   .small-t { font-size: 12px; color: var(--muted); }
-  .bar .small-t { font-size: 13px; }
+  .playerbar .small-t { font-size: 13px; }
   .ctl { display: flex; align-items: center; gap: 6px; }
   .rb { width: 44px; height: 44px; border-radius: 50%; border: 0; background: none; color: var(--ink); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; flex: none; }
   .pp { width: 54px; height: 54px; border-radius: 50%; border: 0; background: var(--accent); color: #fff; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; flex: none; }

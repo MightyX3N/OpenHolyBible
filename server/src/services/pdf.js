@@ -74,6 +74,10 @@ export async function extractPages(file, onProgress = () => {}) {
   return { pages, ocrPages, pageCount: doc.numPages };
 }
 
+// verses that many modern translations leave out of the text (they are in footnotes), so a gap there is expected
+const OFTEN_LEFT_OUT = new Set(['MAT.17.21', 'MAT.18.11', 'MAT.23.14', 'MRK.7.16', 'MRK.9.44', 'MRK.9.46', 'MRK.11.26', 'MRK.15.28', 'LUK.17.36',
+  'LUK.23.17', 'JHN.5.4', 'ACT.8.37', 'ACT.15.34', 'ACT.24.7', 'ACT.28.29', 'ROM.16.24']);
+
 const CHAPTER_RE = /^\s*(?:chapter|kapitel|kap\.?|capítulo|chapitre|kapittel|psalm|salme)\s+(\d{1,3}|[ivxlc]+)\s*$/i;
 const ROMAN = { i: 1, v: 5, x: 10, l: 50, c: 100 };
 const roman = (s) => { let n = 0; for (let i = 0; i < s.length; i++) { const a = ROMAN[s[i]], b = ROMAN[s[i + 1]] || 0; n += a < b ? -a : a; } return n; };
@@ -98,13 +102,14 @@ export function splitBible(text, { ocr = false } = {}) {
     chapter = { number: n, content: [] }; book.chapters.push(chapter); expect = 1;
   };
   const addText = (t) => {
-    t = t.trim(); if (!t || !chapter || !chapter.content.length) return;
+    t = t.replace(/\u0001/g, ' ').trim(); if (!t || !chapter || !chapter.content.length) return;
     const last = chapter.content[chapter.content.length - 1];
     last.text = last.text ? `${last.text} ${t}` : t;
   };
   function flush() {
     if (!book) { buf = []; return; }
-    const stream = buf.join(' ').replace(/\s+/g, ' ');
+    // \u0001 marks where a line started: chapter numbers printed as a big first figure sit at a line start
+    const stream = buf.join(' \u0001 ').replace(/[ \t\r\n]+/g, ' ');
     buf = [];
     // numbers of 1–3 digits at a word start (also glued to the next word, as superscripts often are)
     // OCR often turns small superscript numbers into symbols ("?", "*", "®", "!º", "1?"): accept them where the next verse is due
@@ -117,14 +122,53 @@ export function splitBible(text, { ocr = false } = {}) {
       if (!digits && (!chapter || !/^\s?$/.test(m[1]) || !/\p{L}|“|"/u.test(stream[m.index + m[0].length + 1] || ''))) continue;
       const n = digits ? +m[2] : expect;
       const at = m.index + m[1].length;
+      const lineStart = /\u0001\s*$/.test(stream.slice(Math.max(0, at - 3), at)) || at === 0;
       let isVerse = false;
+      // the next plain numbers after this one tell a chapter start ("17 When Abram…" is followed by verse 2)
+      // from a verse (followed by 18) or a number in the text ("120 satraps", "18 inches", a footnote "1")
+      const nextNums = () => {
+        const r2 = /(^|[\s(\[“"‘'\u0001])(\d{1,3})(?=[\s\p{L}“"‘'(\[])/gu; r2.lastIndex = at + m[2].length;
+        const out = []; let x;
+        while (out.length < 4 && (x = r2.exec(stream)) && x.index < at + 6000) out.push(+x[2]);
+        return out;
+      };
+      const comesFirst = (nums, a, b) => { const i = nums.indexOf(a); const j = nums.indexOf(b); return i !== -1 && (j === -1 || i < j); };
+      const maxCh = BOOK_BY_ID[book.id]?.chapters ?? 999;
+      let newChapter = null;
+      if (digits && chapter && chapter.content.length >= 2) {
+        if (lineStart && n > chapter.number && n <= Math.min(chapter.number + (n === expect ? 1 : 2), maxCh)) {
+          const nums = nextNums();
+          if (n === expect || n === chapter.number + 2 ? nums[0] === 2 : comesFirst(nums, 2, expect) || !nums.length) newChapter = n;
+        } else if (n === 1 && chapter.number < maxCh) {
+          if (comesFirst(nextNums(), 2, expect)) newChapter = chapter.number + 1;
+        }
+      }
+      if (newChapter) {
+        addText(stream.slice(pos, at));
+        if (newChapter > chapter.number + 1) problems.push({ book: book.id, message: `${book.name}: chapter ${chapter.number + 1} not found` });
+        startChapter(newChapter);
+        if (n === 1) { chapter.content.push({ type: 'verse', number: 1, text: '' }); expect = 2; pos = at + m[2].length; continue; }
+        // the chapter number stands where verse 1 would be ("2 Thus the heavens…"), or alone on its line before "1"
+        const after = stream.slice(at + m[2].length, at + m[2].length + 8);
+        if (/^\s*\u0001\s*1(?=[\s\p{L}“"‘'(\[])/u.test(after)) { pos = at + m[2].length; continue; }
+        chapter.content.push({ type: 'verse', number: 1, text: '' });
+        expect = 2; pos = at + m[2].length;
+        continue;
+      }
       if (n === expect) isVerse = true;
-      else if (digits && n > expect && n <= expect + 2 && chapter && chapter.content.length) isVerse = true; // resync after a missed number
-      else if (digits && n === 1 && chapter && chapter.content.length > 1 && chapter.number < (BOOK_BY_ID[book.id]?.chapters ?? 999)) { addText(stream.slice(pos, at)); pos = at; startChapter(chapter.number + 1); isVerse = true; }
+      else if (digits && n > expect && n <= expect + 2 && chapter && chapter.content.length) {
+        // resync after a missed number, but only when the numbers after it carry on from it
+        const nums = nextNums();
+        if (!nums.length || nums[0] === n + 1) isVerse = true;
+      }
       if (!isVerse) continue;
       addText(stream.slice(pos, at));
       if (!chapter) startChapter(1);
-      if (n > expect) problems.push({ book: book.id, message: `${book.name} ${chapter.number}: verse ${expect}${n - 1 > expect ? `–${n - 1}` : ''} not found` });
+      if (n > expect) {
+        const missing = Array.from({ length: n - expect }, (_, i) => expect + i);
+        const known = missing.every((v) => OFTEN_LEFT_OUT.has(`${book.id}.${chapter.number}.${v}`));
+        problems.push({ book: book.id, omitted: known, message: `${book.name} ${chapter.number}:${expect}${n - 1 > expect ? `–${n - 1}` : ''}` + (known ? '' : ' not found') });
+      }
       chapter.content.push({ type: 'verse', number: n, text: '' });
       expect = n + 1;
       pos = at + m[2].length;
@@ -132,10 +176,19 @@ export function splitBible(text, { ocr = false } = {}) {
     addText(stream.slice(pos));
   }
 
-  for (const line of lines) {
-    if (line.length <= 40 && !/\d{2,}/.test(line)) {
-      const id = bookIdFromName(line.replace(/^(the\s+)?(book\s+of\s+|gospel\s+(according\s+)?(to\s+)?|first\s+book\s+of\s+)/i, '').replace(/[:.]$/, ''));
-      if (id && (!book || book.id !== id)) { startBook(id, line); continue; }
+  const nameId = (line) => (line.length <= 40 && !/\d{2,}/.test(line)
+    ? bookIdFromName(line.replace(/^(the\s+)?(book\s+of\s+|gospel\s+(according\s+)?(to\s+)?|first\s+book\s+of\s+)/i, '').replace(/[:.]$/, '')) : null);
+  const startsChapterOne = (l) => /^1(?=[\s\p{L}“"‘'(\[]|$)/u.test(l) || (CHAPTER_RE.test(l) && /\b(1|i)\s*$/i.test(l));
+  for (let li = 0; li < lines.length; li++) {
+    const line = lines[li];
+    const id = nameId(line);
+    if (id && (!book || book.id !== id)) {
+      let ok = false;
+      for (let j = li + 1; j < Math.min(lines.length, li + 9); j++) {
+        if (nameId(lines[j])) break; // a list of book names (table of contents)
+        if (startsChapterOne(lines[j])) { ok = true; break; }
+      }
+      if (ok) { startBook(id, BOOK_BY_ID[id]?.name || line); continue; }
     }
     const ch = line.match(CHAPTER_RE);
     if (ch && book) {
@@ -154,6 +207,60 @@ export function splitBible(text, { ocr = false } = {}) {
     if (exp && b.chapters.length !== exp) problems.push({ book: b.id, message: `${b.name}: found ${b.chapters.length} of ${exp} chapters` });
   }
   return { books: books.filter((b) => b.chapters.length), problems };
+}
+
+/**
+ * Something that is not laid out as a Bible (a book, a commentary, notes): keep all of it, readable as a book.
+ * Sections follow the running headers of the pages (or every 8 pages), "verses" are paragraphs.
+ */
+export function splitDocument(pages, title) {
+  // spaced capitals in running headers ("t h e  l a w") lose their word gaps; compare them without any spaces
+  const squash = (l) => l.replace(/\s{2,}/g, '\u0000').replace(/(?<=\S) (?=\S)/g, (m, i, str) => (/^(\S )+\S$/.test(str) || /(^|\u0000)(\S )+\S(\u0000|$)/.test(str) ? '' : ' ')).replace(/\u0000/g, ' ');
+  const key = (l) => l.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+  const raw = pages.map((t) => String(t || '').split(/\n/).map((l) => l.trim()).filter(Boolean));
+  const firsts = raw.map((ls) => (ls[0] && ls[0].length <= 70 && !/^\d+$/.test(ls[0]) ? key(ls[0]) : null));
+  const count = {}; for (const f of firsts) if (f) count[f] = (count[f] || 0) + 1;
+  const isHeader = (i) => { const f = firsts[i]; if (!f) return false; for (let j = Math.max(0, i - 3); j <= Math.min(raw.length - 1, i + 3); j++) if (j !== i && firsts[j] === f) return true; return false; };
+  const global = (f) => count[f] > Math.max(3, raw.length * 0.2); // the book's own title on every other page
+  const sections = []; let cur = null;
+  raw.forEach((ls0, i) => {
+    let ls = ls0.map((l) => l.replace(/\s+/g, ' '));
+    const head = isHeader(i) ? firsts[i] : null;
+    if (head) ls.shift();
+    while (ls.length && /^[-–—\s]*\d{1,4}[-–—\s]*$/.test(ls[ls.length - 1])) ls.pop(); // page number at the bottom
+    // a chapter start: its number alone on a line, then a short title
+    let start = null;
+    if (ls.length > 2 && /^\d{1,3}$/.test(ls[0]) && ls[1].length <= 70 && !/[.,;:]$/.test(ls[1])) { start = ls[1]; ls = ls.slice(2); }
+    else while (ls.length && /^[-–—\s]*\d{1,4}[-–—\s]*$/.test(ls[0])) ls.shift();
+    if (!ls.length && !start) return;
+    let open = !cur;
+    if (start) open = true;
+    else if (head && !global(head) && cur && head !== cur.key && !(cur.key && (head.startsWith(cur.key) || cur.key.startsWith(head)))) open = true;
+    else if (!head && cur && !cur.key && cur.pages >= 8 && !sections.some((x) => x.key)) open = true;
+    if (open) {
+      const t = start || (head && !global(head) ? squash(ls0[0]) : '');
+      cur = { key: start ? key(start) : head && !global(head) ? head : null, title: t, lines: [], pages: 0 };
+      sections.push(cur);
+    }
+    cur.lines.push(...ls); cur.pages++;
+  });
+  const lens = sections.flatMap((s) => s.lines.map((l) => l.length)).sort((a, b) => a - b);
+  const median = lens[Math.floor(lens.length / 2)] || 60;
+  const chapters = sections.map((sec, si) => {
+    const paras = []; let buf = '';
+    for (const l of sec.lines) {
+      if (/[-‐]$/.test(buf) && /^\p{Ll}/u.test(l)) buf = buf.replace(/\s*[-‐]$/, '') + l; // word split over two lines
+      else buf = buf ? `${buf} ${l}` : l;
+      if (/[.!?:"”’)]$/.test(l) && l.length < median * 0.82) { paras.push(buf); buf = ''; }
+    }
+    if (buf) paras.push(buf);
+    const content = [];
+    if (sec.title) content.push({ type: 'heading', text: sec.title.charAt(0).toUpperCase() + sec.title.slice(1) });
+    paras.forEach((t, i) => content.push({ type: 'verse', number: i + 1, text: t.replace(/(\p{L}) - (\p{Ll})/gu, '$1$2') }));
+    return { number: si + 1, content };
+  }).filter((c) => c.content.some((x) => x.type === 'verse'));
+  chapters.forEach((c, i) => { c.number = i + 1; });
+  return { books: chapters.length ? [{ id: 'DOC', name: title, ord: 1, chapters }] : [] };
 }
 
 export function samplesForCheck(text) {

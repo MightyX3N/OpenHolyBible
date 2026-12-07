@@ -24,13 +24,41 @@ export async function chat(messages, { json = false, cfg = aiConfig(), timeoutMs
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     if (cfg.provider === 'ollama') {
+      // Streamed, so a slow server only times out when the model stops sending (not on a fixed clock),
+      // and a model that runs on with empty space after its JSON (a known small-model habit) is cut off.
       const base = (cfg.url || 'http://ollama:11434').replace(/\/+$/, '');
-      const res = await fetch(`${base}/api/chat`, {
-        method: 'POST', signal: ctrl.signal, headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ model: cfg.model, messages, stream: false, ...(json ? { format: 'json' } : {}), options: { temperature: 0.3, num_predict: maxTokens } }),
-      });
-      if (!res.ok) throw new Error(`Ollama answered ${res.status}: ${(await res.text()).slice(0, 200)}`);
-      return (await res.json()).message?.content || '';
+      clearTimeout(timer);
+      let idle = setTimeout(() => ctrl.abort(), timeoutMs);
+      const hardStop = setTimeout(() => ctrl.abort(), Math.max(timeoutMs, 600000));
+      try {
+        const res = await fetch(`${base}/api/chat`, {
+          method: 'POST', signal: ctrl.signal, headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ model: cfg.model, messages, stream: true, ...(json ? { format: 'json' } : {}), options: { temperature: 0.3, num_predict: maxTokens } }),
+        });
+        if (!res.ok) throw new Error(`Ollama answered ${res.status}: ${(await res.text()).slice(0, 200)}`);
+        const reader = res.body.getReader(); const dec = new TextDecoder();
+        let buf = ''; let out = '';
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          clearTimeout(idle); idle = setTimeout(() => ctrl.abort(), 90000);
+          buf += dec.decode(value, { stream: true });
+          let nl;
+          while ((nl = buf.indexOf('\n')) >= 0) {
+            const line = buf.slice(0, nl).trim(); buf = buf.slice(nl + 1);
+            if (!line) continue;
+            const d = JSON.parse(line);
+            if (d.error) throw new Error(`Ollama: ${d.error}`);
+            out += d.message?.content || '';
+            if (d.done) return out;
+          }
+          if (json && /\}\s{24,}$/.test(out)) { ctrl.abort(); return out.trim(); }
+        }
+        return out;
+      } catch (e) {
+        if (e.name === 'AbortError') throw new Error('The AI took too long to answer.');
+        throw e;
+      } finally { clearTimeout(idle); clearTimeout(hardStop); }
     }
     if (cfg.provider === 'openai') {
       const base = (cfg.url || 'https://api.openai.com/v1').replace(/\/+$/, '');

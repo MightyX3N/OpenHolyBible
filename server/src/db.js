@@ -219,6 +219,7 @@ const MIGRATIONS = [
   CREATE TABLE api_cache (key TEXT PRIMARY KEY, body TEXT NOT NULL, fetched_at INTEGER NOT NULL);
   `,
   `ALTER TABLE bookmarks ADD COLUMN color TEXT;`,
+  `ALTER TABLE translations ADD COLUMN kind TEXT NOT NULL DEFAULT 'bible';`,
 ];
 
 db.exec('CREATE TABLE IF NOT EXISTS _migrations (n INTEGER PRIMARY KEY)');

@@ -135,7 +135,7 @@
       <section class="card"><h2>{t('Pre-generate audio')}</h2>
         {#if !translations.length}<p class="note">{t('No installed translation has both a licence that allows an AI voice and a language with a voice.')}</p>{:else}
           <div class="grid" style="--min:180px;align-items:end">
-            <label class="field">{t('Translation')}<select class="input" bind:value={job.translationId} onchange={() => (job.voice = jobVoices[0]?.id || '')}>{#each translations as x}<option value={x.id}>{x.name} ({x.shortName})</option>{/each}</select></label>
+            <label class="field">{t('Translation')}<select class="input" bind:value={job.translationId} onchange={() => (job.voice = jobVoices[0]?.id || '')}>{#each translations as x}<option value={x.id}>{x.name}{x.shortName && x.shortName !== x.name ? ` (${x.shortName})` : ''}</option>{/each}</select></label>
             <label class="field">{t('Voice')}<select class="input" bind:value={job.voice}>{#each jobVoices as v}<option value={v.id}>Kokoro · {v.label}</option>{/each}</select></label>
             <label class="field">{t('What to make')}<select class="input" bind:value={job.scope} onchange={() => job.scope === 'books' && openBooks()}>
               <option value="bible">{t('Entire Bible')}</option><option value="ot">{t('Old Testament')}</option><option value="nt">{t('New Testament')}</option><option value="books">{t('Pick books…')}{job.books.length ? ` (${job.books.length})` : ''}</option></select></label>
@@ -181,7 +181,7 @@
 {#if customDlg}
   <Dialog title={t('Upload your own recordings')} onClose={() => (customDlg = null)}>
     <form onsubmit={uploadCustom} style="display:flex;flex-direction:column;gap:14px">
-      <label class="field">{t('Translation')}<select class="input" name="translationId" required>{#each allTranslations as x}<option value={x.id}>{x.name} ({x.shortName})</option>{/each}</select></label>
+      <label class="field">{t('Translation')}<select class="input" name="translationId" required>{#each allTranslations as x}<option value={x.id}>{x.name}{x.shortName && x.shortName !== x.name ? ` (${x.shortName})` : ''}</option>{/each}</select></label>
       <label class="field">{t('Narrator or recording name')}<input class="input" name="name" required maxlength="60"></label>
       <label class="field">{t('Book')}<select class="input" name="book">{#each ['GEN','EXO','LEV','NUM','DEU','JOS','JDG','RUT','1SA','2SA','1KI','2KI','1CH','2CH','EZR','NEH','EST','JOB','PSA','PRO','ECC','SNG','ISA','JER','LAM','EZK','DAN','HOS','JOL','AMO','OBA','JON','MIC','NAM','HAB','ZEP','HAG','ZEC','MAL','MAT','MRK','LUK','JHN','ACT','ROM','1CO','2CO','GAL','EPH','PHP','COL','1TH','2TH','1TI','2TI','TIT','PHM','HEB','JAS','1PE','2PE','1JN','2JN','3JN','JUD','REV'] as b}<option>{b}</option>{/each}</select></label>
       <label class="field">{t('MP3 files')}<input class="input" type="file" name="files" accept="audio/mpeg,.mp3" multiple required></label>

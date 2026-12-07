@@ -2,10 +2,10 @@
 
 A self-hosted Bible reading app for your browser. Run it with Docker on your own server and read every openly licensed Bible translation, with a real page-turning book, an AI helper and read-aloud.
 
-- **Read like a book** — 3D page curl with touch and mouse, or slide / scroll. Full page mode on phones and tablets (only the page; controls and AI behind a handle).
+- **Read like a book** — chapters run on from page to page like a printed Bible; turn pages with a 3D page curl by dragging (mouse or touch), clicking the page edge or the arrow keys, or choose slide / scroll. Full page mode on phones and tablets (only the page; controls and AI behind a handle).
 - **Many translations** — every translation from the [Free Use Bible API](https://bible.helloao.org) whose licence is clear, downloaded to your server so reading works offline. Licensed translations (NIV, ESV, NLT …) through your own [API.Bible](https://scripture.api.bible) key.
 - **AI helper** — explains verses and pages, gives references that are checked against the stored text, “good to know” notes, and can simplify or translate a page (always marked, with a notice that it may not be 100% correct). Works with Ollama (local), any OpenAI-compatible API, or Anthropic.
-- **PDF upload** — add any Bible from a PDF (text or scanned, with OCR). The AI checks whether it is a Bible and warns if it looks like something else; you decide.
+- **PDF upload** — add any Bible from a PDF (text or scanned, with OCR); books, chapters and verses are found from the layout. The AI checks whether it is a Bible and warns if it looks like something else, but you decide: a book that is not a Bible is kept whole and reads as a book.
 - **Read aloud** — public-domain human recordings where they exist (BSB: Barry Hays, Bob Souer, Jordan Gilbert; KJV), otherwise a natural AI voice (Kokoro). Generated audio is saved and shared, with a storage limit, and admins can pre-generate whole books.
 - **Accounts** — private (invite links and QR codes, profile picker) or public (open sign-up, optional approval). Every profile keeps its own reading place, bookmarks, highlights, notes and settings. Parents can add child profiles with a PIN.
 - **Groups and limits** — limit AI questions, voice minutes and upload size per group, give a group its own shelf (for example a Kids group with kid-friendly AI), or lock a book to a group.
