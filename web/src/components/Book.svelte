@@ -300,9 +300,10 @@
   }
   // the finger's place for StPageFlip: relative to its page block, mirrored for right-to-left books
   function pfPos(x, y) {
-    const r = pfBook.querySelector('.stf__block')?.getBoundingClientRect() || pfBook.getBoundingClientRect();
-    const gx = dir === 'rtl' ? r.left + r.right - x : x;
-    return { x: gx - r.left, y: Math.max(2, Math.min(r.height - 2, y - r.top)) };
+    // StPageFlip measures from its page block; its height can read 0, so the book's own box gives the top
+    const pr = pfBook.getBoundingClientRect(); const left = pfBook.querySelector('.stf__block')?.getBoundingClientRect().left ?? pr.left;
+    const gx = dir === 'rtl' ? pr.left + pr.right - x : x;
+    return { x: gx - left, y: Math.max(2, Math.min(size.h - 2, y - pr.top)) };
   }
   /** the drag starts at the outer edge of the page being turned, and the corner then follows the finger */
   function pfDragStart(dirn, x, y) {
