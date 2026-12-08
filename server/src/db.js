@@ -253,6 +253,11 @@ const MIGRATIONS = [
    ALTER TABLE user_settings ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0;`,
   // AI explanations are kept: the same question about the same verses in the same language is answered from here
   `CREATE TABLE ai_answers (key TEXT PRIMARY KEY, body TEXT NOT NULL, at INTEGER NOT NULL);`,
+  // the book's ISBN and what Open Library knows about it
+  `ALTER TABLE translations ADD COLUMN isbn TEXT;
+   ALTER TABLE translations ADD COLUMN publisher TEXT;
+   ALTER TABLE translations ADD COLUMN published TEXT;
+   ALTER TABLE translations ADD COLUMN isbn_info TEXT;`,
 ];
 
 db.exec('CREATE TABLE IF NOT EXISTS _migrations (n INTEGER PRIMARY KEY)');

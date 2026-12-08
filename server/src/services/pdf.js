@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawn } from 'node:child_process';
-import { bookIdFromName, BOOK_BY_ID, BOOKS } from '../bible/books.js';
+import { bookIdFromName, BOOK_BY_ID, BOOKS, OFTEN_LEFT_OUT } from '../bible/books.js';
 
 let pdfjs;
 async function loadPdfjs() {
@@ -87,17 +87,65 @@ export async function readPdfBook(file, onProgress = () => {}) {
   if (textPages < pages.length * 0.5) return null;
   const outline = await readOutline(doc);
   const { chapters } = buildBook(pages, outline);
+  const { title, author } = await pdfInfo(doc);
+  const cover = await pdfCover(file);
+  return { format: 'pdf', kind: 'document', title, author, language: null, chapters, outline: outline.length, cover };
+}
+
+/** Title and author from a PDF's details, when they are real ones */
+async function pdfInfo(doc) {
   let info = {}; try { info = (await doc.getMetadata()).info || {}; } catch {}
-  // "Microsoft Word - BibleNIV.doc" and similar are names of the source file, not titles
-  const clean = (x) => { const v = String(x || '').trim(); return !v || /^(microsoft\s+\w+\s*-|untitled|[a-z][a-z0-9+.-]*:)|\.(docx?|indd|pdf|qxd|odt)$/i.test(v) ? null : v; };
-  let cover = null;
+  // "Microsoft Word - BibleNIV.doc", "CSB_Pew_Bible.indb" and similar are names of the source file, not titles
+  const clean = (x) => { const v = String(x || '').trim(); return !v || /^(microsoft\s+\w+\s*-|untitled|[a-z][a-z0-9+.-]*:)|\.(docx?|indd|indb|pdf|qxd|qxp|odt)$/i.test(v) ? null : v; };
+  return { title: clean(info.Title), author: clean(info.Author) };
+}
+
+/** The text of the first and last pages, where a book prints its ISBN */
+export async function pdfFrontBackText(file, front = 16, back = 6) {
+  const { getDocument } = await loadPdfjs();
+  const doc = await getDocument({ data: new Uint8Array(fs.readFileSync(file)), useSystemFonts: true, isEvalSupported: false }).promise;
+  try {
+    const n = doc.numPages; const want = new Set();
+    for (let i = 1; i <= Math.min(front, n); i++) want.add(i);
+    for (let i = Math.max(1, n - back + 1); i <= n; i++) want.add(i);
+    let out = '';
+    for (const i of want) { const tc = await (await doc.getPage(i)).getTextContent(); out += `${tc.items.map((x) => x.str || '').join(' ')}\n`; }
+    return out;
+  } finally { try { await doc.destroy(); } catch {} }
+}
+
+/** The first page as a cover picture */
+async function pdfCover(file) {
   try {
     const base = path.join(os.tmpdir(), `ohb-cover-${process.pid}-${Date.now()}`);
     await run('pdftoppm', ['-f', '1', '-l', '1', '-singlefile', '-jpeg', '-scale-to', '600', file, base]);
-    cover = { name: 'cover.jpg', type: 'image/jpeg', data: fs.readFileSync(`${base}.jpg`) };
+    const data = fs.readFileSync(`${base}.jpg`);
     fs.rmSync(`${base}.jpg`, { force: true });
-  } catch {}
-  return { format: 'pdf', kind: 'document', title: clean(info.Title), author: clean(info.Author), language: null, chapters, outline: outline.length, cover };
+    return { name: 'cover.jpg', type: 'image/jpeg', data };
+  } catch { return null; }
+}
+
+/**
+ * A PDF that is a printed Bible: books from their titles, chapters from their large numbers, verses from their numbers,
+ * columns, headings, poetry and the notes at the foot of each page. Returns null when the file is not laid out as a Bible
+ * (then it is read as a book, or as plain text) or has no text layer (scans).
+ */
+export async function readPdfBible(file, onProgress = () => {}) {
+  const { readItems, parseBible } = await import('./importers/pdfbible.js');
+  const { getDocument } = await loadPdfjs();
+  const doc = await getDocument({ data: new Uint8Array(fs.readFileSync(file)), useSystemFonts: true, isEvalSupported: false }).promise;
+  try {
+    const pages = await readItems(doc, onProgress);
+    const textPages = pages.filter((p) => p.items.filter((i) => i.s.trim()).length > 5).length;
+    if (textPages < pages.length * 0.5) return null;
+    const r = parseBible(pages);
+    if (!r) return null;
+    const { chapters, chaptersRight } = r.stats;
+    // most chapters have the number of verses they should: it was read as a Bible
+    if (chapters < 3 || chaptersRight < chapters * 0.7) return null;
+    const { title, author } = await pdfInfo(doc);
+    return { format: 'pdf', kind: 'bible', title, author, language: null, books: r.books, problems: r.problems, stats: r.stats, cover: await pdfCover(file) };
+  } finally { try { await doc.destroy(); } catch {} }
 }
 
 /** Small clean-ups of text taken from a PDF layout. */
@@ -112,11 +160,8 @@ export function tidy(t) {
 }
 
 /** Raised whenever the splitting gets better, so uploads checked by an older version are checked again. */
-export const SPLIT_VERSION = 4; // 4: books read from their layout and bookmarks
+export const SPLIT_VERSION = 5; // 5: printed Bibles read from their layout (titles, chapter numbers, columns, notes)
 
-// verses that many modern translations leave out of the text (they are in footnotes), so a gap there is expected
-const OFTEN_LEFT_OUT = new Set(['MAT.17.21', 'MAT.18.11', 'MAT.23.14', 'MRK.7.16', 'MRK.9.44', 'MRK.9.46', 'MRK.11.26', 'MRK.15.28', 'LUK.17.36',
-  'LUK.23.17', 'JHN.5.4', 'ACT.8.37', 'ACT.15.34', 'ACT.24.7', 'ACT.28.29', 'ROM.16.24']);
 
 const CHAPTER_RE = /^\s*(?:chapter|kapitel|kap\.?|capítulo|chapitre|kapittel|psalm|salme)\s+(\d{1,3}|[ivxlc]+)\s*$/i;
 const ROMAN = { i: 1, v: 5, x: 10, l: 50, c: 100 };

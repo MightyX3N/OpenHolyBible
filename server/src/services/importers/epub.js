@@ -172,8 +172,10 @@ export async function readEpub(buf) {
   // the cover page (just the cover picture) is shown on the shelf, not as a page
   if (out[0] && cover && out[0].blocks.length === 1 && out[0].blocks[0].t === 'img' && out[0].blocks[0].src === cover.name) out.shift();
   out.forEach((c, i) => { c.number = i + 1; delete c.path; });
+  // the book's ISBN, when the file names one among its identifiers
+  const isbns = byTag(meta, 'identifier').map(text).filter((x) => /isbn|^(97[89])?[\d-]{9,}[\dX]$/i.test(x || ''));
   return {
-    format: 'epub', kind: 'document', title, author, language,
+    format: 'epub', kind: 'document', title, author, language, isbnText: isbns.join(' '),
     cover: cover ? { name: cover.name } : null,
     assets: [...assets.values()].map((a) => ({ name: a.name, type: a.type, data: a.data })),
     books: [{ id: 'DOC', name: title, ord: 1, chapters: out }],

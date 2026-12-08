@@ -13,6 +13,7 @@
   let up = $state(null); let error = $state(''); let busy = $state(false);
   let name = $state(''); let language = $state('eng'); let visibility = $state('private'); let rights = $state(false);
   let author = $state(''); let shelf = $state('bibles'); let dragOver = $state(false);
+  let isbn = $state(''); let isbnBusy = $state(false); let isbnMsg = $state('');
   let fileInput = $state();
   let edit = $state(null); // {book, bookName, chapter, raw}
   let browse = $state(false); let browseBook = $state(''); let browseCh = $state(1);
@@ -22,7 +23,7 @@
     if (!id) return;
     try {
       up = await get(`/api/uploads/${id}`);
-      if (!name && up.status !== 'processing') { name = up.name; author = up.author || ''; shelf = up.shelf; language = up.language; visibility = up.visibility; rights = up.rightsConfirmed; }
+      if (!name && up.status !== 'processing') { name = up.name; author = up.author || ''; shelf = up.shelf; language = up.language; visibility = up.visibility; rights = up.rightsConfirmed; isbn = up.isbn || ''; }
       if (up.status === 'processing') timer = setTimeout(load, 1500);
     } catch (e) { error = e.message; }
   }
@@ -44,6 +45,21 @@
     try { await put(`/api/uploads/${id}`, { name, author, shelf, language, visibility, rightsConfirmed: rights, save: true }); navigate('/library'); }
     catch (e) { error = e.message; } finally { busy = false; }
   }
+  // look the book up by its ISBN: the real title, author and cover
+  async function lookIsbn() {
+    isbnBusy = true; isbnMsg = ''; error = '';
+    try {
+      const r = await post(`/api/uploads/${id}/isbn`, { isbn });
+      if (r.isbn === null) { isbnMsg = ''; up = { ...up, isbn: null, isbnInfo: null, publisher: null, published: null }; return; }
+      isbn = r.isbn;
+      const info = r.translation?.isbnInfo;
+      if (info?.title) name = info.title;
+      if (info?.authors?.length && up.kind === 'document') author = info.authors.slice(0, 3).join(', ');
+      if (info?.language && langs.some(([c]) => c === info.language)) language = info.language;
+      up = { ...up, ...r.translation, progress: up.progress, books: up.books, spot: up.spot, problems: up.problems, counts: up.counts, contents: up.contents };
+      isbnMsg = r.error ? t('Open Library could not be reached. The ISBN is saved; try again later.') : !r.info ? (r.cover ? t('Open Library has the cover of this book, but no details.') : t('Open Library does not know this ISBN yet.')) : '';
+    } catch (e) { isbnMsg = e.message; } finally { isbnBusy = false; }
+  }
   async function recheck() {
     if (up.status === 'ready' && !confirm(t('Read and check this file again with the newest version? Changes you made with “Fix split” are replaced.'))) return;
     busy = true; error = '';
@@ -58,9 +74,9 @@
     await put(`/api/uploads/${id}/chapter/${edit.book}/${edit.chapter}`, { raw: edit.raw });
     edit = null; load();
   }
-  const progressText = $derived(up?.progress?.step === 'waiting' ? t('Waiting to be checked again with the newest version…') : up?.progress?.step === 'reading' ? (up.progress.pages ? t('Reading page {a} of {b}…', { a: up.progress.page || 0, b: up.progress.pages }) : t('Reading the file…')) : up?.progress?.step === 'checking' ? t('The AI is checking the file…') : t('Finding the structure…'));
+  const progressText = $derived(up?.progress?.step === 'isbn' ? t('Looking the book up by its ISBN…') : up?.progress?.step === 'waiting' ? t('Waiting to be checked again with the newest version…') : up?.progress?.step === 'reading' ? (up.progress.pages ? t('Reading page {a} of {b}…', { a: up.progress.page || 0, b: up.progress.pages }) : t('Reading the file…')) : up?.progress?.step === 'checking' ? t('The AI is checking the file…') : t('Finding the structure…'));
   const FORMATS = { epub: 'EPUB', usfm: 'USFM', usx: 'USX', usfx: 'USFX', osis: 'OSIS', zefania: 'Zefania', pdf: 'PDF' };
-  const formatLabel = $derived(up?.format === 'pdf' && up.kind === 'document' ? t('PDF · structure from bookmarks and text sizes') : up?.format === 'pdf' ? (up.progress?.ocrPages ? t('PDF · OCR used on {n} scanned pages', { n: up.progress.ocrPages }) : t('PDF · text read from the file')) : t('{f} · structure from the file', { f: FORMATS[up?.format] || up?.format }));
+  const formatLabel = $derived(up?.format === 'pdf' && up.kind === 'document' ? t('PDF · structure from bookmarks and text sizes') : up?.format === 'pdf' ? (up.progress?.ocrPages ? t('PDF · OCR used on {n} scanned pages', { n: up.progress.ocrPages }) : t('PDF · read from the page layout')) : t('{f} · structure from the file', { f: FORMATS[up?.format] || up?.format }));
   const minLevel = $derived(up?.contents?.length ? Math.min(...up.contents.map((c) => c.level)) : 1);
   // an entry with entries under it is a part; the others are chapters
   const hasKids = (i) => i + 1 < (up?.contents?.length || 0) && up.contents[i + 1].level > up.contents[i].level;
@@ -102,7 +118,7 @@
 
 <div class="app"><Topbar />
   <main class="page-main">
-    <header><h1 class="title">{t('Add a book')}</h1><p class="sub">{t('Ebooks and Bible files keep their real structure. PDFs are read from their bookmarks and text sizes.')}</p></header>
+    <header><h1 class="title">{t('Add a book')}</h1><p class="sub">{t('Ebooks and Bible files keep their real structure. PDFs are read from their page layout.')}</p></header>
     {#if error}<p class="error" role="alert">{error}</p>{/if}
 
     {#snippet dropzone(big)}
@@ -118,7 +134,7 @@
       <ul class="fmts" class:cols>
         <li><span class="ext">EPUB</span><strong>{t('Ebooks')}</strong><span class="note">{t('Chapters, headings, footnotes, pictures and the cover come from the file.')}</span></li>
         <li><span class="ext">USFM · USX · OSIS · Zefania</span><strong>{t('Bible files')}</strong><span class="note">{t('Books, chapters, verses, headings and footnotes are marked in the file, nothing is guessed.')}</span></li>
-        <li><span class="ext">PDF</span><strong>PDF</strong><span class="note">{t("Chapters from the PDF's bookmarks and headings from text sizes. Scanned pages are read with OCR.")}</span></li>
+        <li><span class="ext">PDF</span><strong>PDF</strong><span class="note">{t('Printed Bibles: books, chapters, verses, poetry and footnotes are read from the page layout. Other books: chapters from bookmarks, headings from text sizes. Scanned pages are read with OCR.')}</span></li>
       </ul>
     {/snippet}
 
@@ -145,6 +161,18 @@
                   <label class="field" style="flex:1 1 160px">{t('Author')}<input class="input" bind:value={author} maxlength="120"></label>
                   <label class="field" style="flex:1 1 140px">{t('Language')}<select class="input" bind:value={language}>{#each langs as [c, n]}<option value={c}>{n}</option>{/each}</select></label>
                   <label class="field" style="flex:1 1 140px">{t('Shelf')}<select class="input" bind:value={shelf}><option value="bibles">{t('Bibles')}</option><option value="books">{t('Books')}</option></select></label>
+                </div>
+                <div class="isbn">
+                  <label class="field">{t('ISBN')}
+                    <span class="isbn-row"><input class="input" bind:value={isbn} inputmode="numeric" maxlength="20" placeholder="978…" onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); lookIsbn(); } }}>
+                      <button type="button" class="btn2" onclick={lookIsbn} disabled={isbnBusy || (!isbn.trim() && !up.isbn)}>{#if isbnBusy}<Icon name="spinner" size={14} />{/if}{!isbn.trim() && up.isbn ? t('Remove') : t('Look up')}</button></span>
+                  </label>
+                  {#if up.isbnInfo || up.publisher}
+                    <p class="note isbn-info">{[up.publisher, up.published].filter(Boolean).join(' · ')}{up.publisher || up.published ? ' · ' : ''}<a href={up.isbnInfo?.url || `https://openlibrary.org/isbn/${up.isbn}`} target="_blank" rel="noopener">{t('Details from Open Library')}</a></p>
+                  {:else if !up.isbn && !isbnMsg}
+                    <p class="note isbn-info">{t('No ISBN was found in the file. Type the one printed in the book to get its real title and cover.')}</p>
+                  {/if}
+                  {#if isbnMsg}<p class="note isbn-info">{isbnMsg}</p>{/if}
                 </div>
               {:else}
                 <p class="note" style="margin:0">{up.name}</p>
@@ -177,7 +205,7 @@
               {#if leftOut.length}<p class="note">{t('Not in this translation, like in many modern ones (usually given in a footnote): {list}', { list: leftOut.map((p) => p.message).join(', ') })}</p>{/if}
               {#if !up.books.length}<p class="warnbox">{t('No books, chapters or verses were found. The file may not be a Bible, or its layout is unusual.')}</p>{/if}
               {#if up.spot.length}
-                <div class="scrollx" style="border:1px solid var(--line3);border-radius:8px"><table class="t"><tbody>
+                <div class="scrollx" style="border:1px solid var(--line3);border-radius:8px"><table class="t spot"><tbody>
                   {#each up.spot as s}<tr><th scope="row" style="font-size:13px;text-transform:none;letter-spacing:0;color:var(--ink);vertical-align:top">{`${s.bookName} ${s.chapter}:${s.verse}`}</th>
                     <td style="font-family:var(--serif);font-size:17px;line-height:1.45">{s.text}</td>
                     <td style="text-align:right">{#if up.format === 'pdf' || !up.format}<button type="button" class="small" style="color:var(--accent);border:0;background:none" onclick={() => openEdit(s.book, s.bookName, s.chapter)}>{t('Fix split')}</button>{/if}</td></tr>{/each}
@@ -193,7 +221,7 @@
               <button type="button" class="btn2" style="margin-right:auto" onclick={recheck} disabled={busy}>{t('Check again')}</button>
               {#if (up.format === 'pdf' || !up.format) && up.kind !== 'document' && up.books.length}<button type="button" class="btn2" onclick={() => { browse = true; browseBook = up.books[0].id; browseCh = 1; }}>{t('Browse all books')}</button>{/if}
               {#if up.books.length}<a class="btn2" href="/read?t={encodeURIComponent(id)}">{t('Preview first pages')}</a>{/if}
-              <button type="button" class="btn" onclick={save} disabled={busy || !up.books.length}>{t('Add to my library')}</button>
+              <button type="button" class="btn" onclick={save} disabled={busy || !up.books.length}>{up.status === 'ready' ? t('Save') : t('Add to my library')}</button>
             </div>
           {/if}
         {/if}
@@ -250,6 +278,17 @@
   .main { min-width: 0; display: flex; flex-direction: column; gap: 18px; padding: 24px; }
   .head { display: flex; gap: 20px; align-items: flex-start; flex-wrap: wrap; }
   .fields { flex: 1 1 280px; display: flex; flex-direction: column; gap: 12px; }
+  /* on a narrow screen the reference sits above its verse, so the verse gets the whole width */
+  @media (max-width: 600px) {
+    .spot :global(tr) { display: grid; grid-template-columns: 1fr auto; }
+    .spot :global(th) { grid-column: 1 / -1; padding-bottom: 0; }
+  }
+  .isbn { display: flex; flex-direction: column; gap: 4px; }
+  .isbn-row { display: flex; gap: 8px; }
+  .isbn-row .input { flex: 1 1 auto; min-width: 0; }
+  .isbn-row .btn2 { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px; }
+  .isbn-info { margin: 0; }
+  .isbn-info a { color: var(--accent); }
   .badges { display: flex; gap: 8px; flex-wrap: wrap; }
   .h2 { margin: 0 0 8px; font-size: 17px; font-weight: 600; }
   .tree { list-style: none; margin: 0; padding: 0; border-radius: 14px; background: var(--bg); overflow: auto; max-height: min(52vh, 520px); }

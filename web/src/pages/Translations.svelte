@@ -104,6 +104,7 @@
               {:else if x.lockedTo?.length && !x.readable}<a class="btn2" href={x.lockedTo[0].accessLink || '#'} target={x.lockedTo[0].accessLink ? '_blank' : undefined} rel="noopener">{t('How to get access')}</a>
               {:else if x.status === 'ready'}<a class="btn2" href={`/read?t=${encodeURIComponent(x.id)}`} onclick={(e) => { e.preventDefault(); navigate(`/read?t=${encodeURIComponent(x.id)}`); }}>{t('Open')}</a>
               {:else if x.status === 'review' || x.status === 'processing'}<a class="btn2" href={`/upload/${x.id}`}>{t('Check')}</a>{/if}
+              {#if x.source === 'upload' && x.status === 'ready' && (admin || x.ownerId === session.user?.id)}<a class="btn2" href={`/upload/${x.id}`}>{t('Details')}</a>{/if}
               {#if (admin && x.source !== 'upload' && x.status !== 'available') || (x.source === 'upload' && (admin || x.ownerId === session.user?.id))}
                 <button type="button" class="small" onclick={() => remove(x)}>{t('Remove')}</button>{/if}
             </div>

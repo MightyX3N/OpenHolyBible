@@ -8,7 +8,8 @@ import { iso6393 } from 'iso-639-3';
 import { sniffFile, importFile, ACCEPT } from '../services/importers/index.js';
 import { explain, rewrite, aiEnabled, classifyUpload } from '../services/ai.js';
 import { recordingsFor, recordingFile, voicesForTranslation, verseAudio, cachedVerse, audioConfig, queueInfo } from '../services/audio.js';
-import { extractPages, splitBible, splitDocument, samplesForCheck, parseChapterEdit, SPLIT_VERSION, readPdfBook } from '../services/pdf.js';
+import { extractPages, splitBible, splitDocument, samplesForCheck, parseChapterEdit, SPLIT_VERSION, readPdfBook, readPdfBible, pdfFrontBackText } from '../services/pdf.js';
+import { normalizeIsbn, findIsbns, lookupIsbn, fetchCover } from '../services/isbn.js';
 import { emit } from '../services/webhooks.js';
 import { server } from './accounts.js';
 
@@ -380,10 +381,21 @@ export default async function reading(app) {
     const vis = visibility === 'server' && (req.user.role === 'admin' || s.uploads?.visibility === 'server') ? 'server' : 'private';
     db.prepare(`UPDATE translations SET name = COALESCE(?, name), short_name = COALESCE(?, short_name), language = COALESCE(?, language), visibility = ?,
       rights_confirmed = COALESCE(?, rights_confirmed), status = CASE WHEN ? AND status = 'review' THEN 'ready' ELSE status END WHERE id = ?`)
-      .run(name?.slice(0, 80) || null, name ? shortName(name) : null, language || null, vis, rightsConfirmed === undefined ? null : (rightsConfirmed ? 1 : 0), save ? 1 : 0, t.id);
+      .run(name?.slice(0, 80) || null, name ? (t.kind !== 'document' && name.match(/^([A-Z]{2,6})\b/)?.[1]) || shortName(name) : null, language || null, vis, rightsConfirmed === undefined ? null : (rightsConfirmed ? 1 : 0), save ? 1 : 0, t.id);
     // a book that is not a Bible is shown under its own name
     if (name && t.kind === 'document') db.prepare("UPDATE books SET name = ? WHERE translation_id = ? AND book_id = 'DOC'").run(name.slice(0, 80), t.id);
     return { ok: true };
+  });
+
+  // the book's ISBN: looked up in Open Library; its cover replaces the first page of the file
+  app.post('/api/uploads/:id/isbn', async (req, reply) => {
+    const t = getTranslation(req.params.id);
+    if (!t || t.source !== 'upload' || (t.owner_id !== req.user.id && req.user.role !== 'admin')) return reply.code(404).send({ error: 'Upload not found.' });
+    const raw = String(req.body?.isbn || '').trim();
+    if (!raw) { db.prepare('UPDATE translations SET isbn = NULL, publisher = NULL, published = NULL, isbn_info = NULL WHERE id = ?').run(t.id); return { ok: true, isbn: null }; }
+    if (!normalizeIsbn(raw)) return reply.code(400).send({ error: 'This is not a valid ISBN. It has 10 or 13 digits, often starting with 978.' });
+    const r = await applyIsbn(t.id, { isbn: raw });
+    return { ok: true, ...r, translation: describe(getTranslation(t.id)) };
   });
 
   // split and check the PDF again with the current version (it replaces the stored split, including hand fixes)
@@ -406,6 +418,51 @@ export default async function reading(app) {
 }
 
 const uploadState = new Map();
+
+/** "CSB Pew Bible, Black Hardcover" → "CSB Pew Bible": the binding and its colour are not part of the title */
+const BINDING_WORDS = new Set(('black brown burgundy garnet navy blue red white pink purple green gray grey tan teal gold silver ivory cream charcoal saddle british '
+  + 'mahogany walnut light dark deep and with over hardcover hardback paperback softcover soft cover leathertouch leather imitation genuine bonded cloth board '
+  + 'flexisoft trade paper edition indexed thumb-indexed case of').split(' '));
+function bookTitle(title) {
+  const parts = String(title || '').split(/\s*[,–—]\s*|\s+-\s+/);
+  while (parts.length > 1 && parts[parts.length - 1].toLowerCase().split(/[\s-]+/).every((w) => !w || BINDING_WORDS.has(w) || /^\d+$/.test(w))) parts.pop();
+  return parts.join(', ').trim();
+}
+
+/**
+ * Set a book's ISBN (given, or the first one found in its text) and fill in what Open Library knows about it.
+ * auto: while a new upload is being read, its title comes from there too; when someone types an ISBN, the page fills it in.
+ * Returns {isbn, info, cover, error} or null when no ISBN was given or found.
+ */
+export async function applyIsbn(id, { isbn = null, text = '', auto = false } = {}) {
+  const code = isbn ? normalizeIsbn(isbn) : findIsbns(text)[0];
+  if (!code) return null;
+  db.prepare('UPDATE translations SET isbn = ? WHERE id = ?').run(code, id);
+  let info = null; let error = null;
+  try { info = await lookupIsbn(code); } catch (e) { error = `Open Library could not be reached (${e.cause?.code || e.message}).`; }
+  const cover = await fetchCover(code, info?.coverUrl);
+  if (info) {
+    const title = info.title ? bookTitle(info.title) || info.title : null;
+    db.prepare('UPDATE translations SET publisher = ?, published = ?, isbn_info = ? WHERE id = ?')
+      .run(info.publisher, info.published, JSON.stringify({ title, subtitle: info.subtitle, authors: info.authors, language: info.language, url: info.url }), id);
+    const t = getTranslation(id);
+    if (auto && title && t.status !== 'ready') {
+      // a Bible's own short name ("CSB Pew Bible" → CSB) is the first word in capitals
+      const abbr = t.kind !== 'document' && title.match(/^([A-Z]{2,6})\b/)?.[1];
+      db.prepare('UPDATE translations SET name = ?, short_name = ? WHERE id = ?').run(title.slice(0, 80), abbr || shortName(title), id);
+      if (t.kind === 'document') db.prepare("UPDATE books SET name = ? WHERE translation_id = ? AND book_id = 'DOC'").run(title.slice(0, 80), id);
+      // a Bible's "authors" in catalogues are its publisher's imprints: only books get theirs
+      if (t.kind === 'document' && info.authors.length && !t.author) db.prepare('UPDATE translations SET author = ? WHERE id = ?').run(info.authors.slice(0, 3).join(', '), id);
+      if (info.language) db.prepare('UPDATE translations SET language = ? WHERE id = ?').run(info.language, id);
+    }
+  }
+  if (cover) {
+    const dir = path.join(DATA_DIR, 'books', id); fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'isbn-cover.jpg'), cover.data);
+    db.prepare("UPDATE translations SET cover = 'isbn-cover.jpg' WHERE id = ?").run(id);
+  }
+  return { isbn: code, info, cover: !!cover, error };
+}
 
 /** Split and check a stored upload again. Returns false when its PDF is gone. */
 /** the stored file of an upload (any of the formats), or null */
@@ -481,6 +538,13 @@ async function processImport(id, file, type, st, read = null) {
     }
   }
   st.problems = problems;
+  // the real book behind its ISBN: title, author, publisher and cover
+  st.step = 'isbn';
+  try {
+    const known = getTranslation(id)?.isbn;
+    const text = known ? '' : r.isbnText || (r.format === 'pdf' ? await pdfFrontBackText(file).catch(() => '') : '');
+    await applyIsbn(id, { isbn: known, text, auto: true });
+  } catch {}
   st.step = 'checking';
   const chapters = books.flatMap((b) => b.chapters);
   const notes = chapters.reduce((n, c) => n + Object.keys(c.notes || {}).length, 0);
@@ -507,6 +571,12 @@ async function processUpload(id, file) {
     const type = await sniffFile(file);
     if (!type) throw new Error('This file could not be read. Use a PDF, an EPUB ebook or a Bible file (USFM, USX, OSIS, Zefania).');
     if (type !== 'pdf') return await processImport(id, file, type, st);
+    // a printed Bible: read from its layout (titles, chapter numbers, verse numbers, columns, notes)
+    const bible = await readPdfBible(file, (i, n) => { st.page = i; st.pages = n; }).catch(() => null);
+    if (bible) {
+      return await processImport(id, file, 'pdf-bible', st, { ...bible, cover: bible.cover ? { name: bible.cover.name } : null, assets: bible.cover ? [bible.cover] : [] });
+    }
+    st.page = 0;
     const { pages, ocrPages, pageCount } = await extractPages(file, (i, n, o) => { st.page = i; st.pages = n; st.ocrPages = o; });
     st.step = 'splitting'; st.ocrPages = ocrPages; st.pages = pageCount;
     const text = pages.join('\n');
@@ -542,6 +612,8 @@ async function processUpload(id, file) {
     saveBooks(id, books.map((b) => ({ id: b.id, name: b.name, ord: b.ord, chapters: b.chapters })));
     const hasOT = books.some((b) => b.id === 'GEN'); const hasNT = books.some((b) => b.id === 'MAT');
     db.prepare('UPDATE translations SET coverage = ? WHERE id = ?').run(kind === 'document' ? 'Book' : hasOT && hasNT ? 'Full Bible' : hasNT ? 'New Testament' : hasOT ? 'Old Testament' : `${books.length} books`, id);
+    st.step = 'isbn';
+    try { const known = getTranslation(id)?.isbn; await applyIsbn(id, { isbn: known, text: known ? '' : [...pages.slice(0, 16), ...pages.slice(-6)].join('\n'), auto: true }); } catch {}
     st.step = 'checking';
     let check = { result: 'unclear', note: 'The AI helper is turned off, so the file was not checked.' };
     const verseCount = books.reduce((n, b) => n + b.chapters.reduce((m, c) => m + c.content.length, 0), 0);

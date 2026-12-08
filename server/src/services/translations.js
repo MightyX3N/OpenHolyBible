@@ -250,6 +250,7 @@ export function describe(t) {
     rightsConfirmed: !!t.rights_confirmed, kind: t.kind || 'bible', author: t.author || null, format: t.format || null,
     shelf: t.shelf || ((t.kind || 'bible') === 'document' ? 'books' : 'bibles'),
     cover: t.cover ? `/api/translations/${encodeURIComponent(t.id)}/assets/${encodeURIComponent(t.cover)}` : null,
+    isbn: t.isbn || null, publisher: t.publisher || null, published: t.published || null, isbnInfo: t.isbn_info ? JSON.parse(t.isbn_info) : null,
   };
 }
 
