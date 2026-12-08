@@ -2,14 +2,14 @@ import QRCode from 'qrcode';
 import { db, now, getSetting, setSetting, json } from '../db.js';
 import {
   hashSecret, verifySecret, createSession, setSessionCookie, publicUser, COOKIE, sha256, randomToken,
-  requireUser, requireAdmin, effective, usageToday,
+  requireUser, requireAdmin, effective, usageToday, accountOf, profilesOf,
 } from '../auth.js';
 import { emit } from '../services/webhooks.js';
 import { catalogue, importTranslation } from '../services/translations.js';
 import { listModels, testConnection } from '../services/ai.js';
 import { saveAudioConfig } from '../services/audio.js';
 
-const COLORS = ['#7A2E24', '#2C4A6B', '#2F5A3A', '#6B4A1F', '#5A3A6B', '#3A5A6B'];
+export const COLORS = ['#7A2E24', '#2F5A3A', '#2C4A6B', '#8A5A12', '#5B3F7A'];
 const pickColor = () => COLORS[Math.floor(Math.random() * COLORS.length)];
 
 export function server() {
@@ -37,8 +37,9 @@ export default async function accounts(app) {
     const s = server();
     return {
       setupDone: !!s.setupDone, mode: s.mode, approval: !!s.approval, serverName: s.name, language: s.language,
-      profilePicker: s.mode === 'private' && s.profilePicker !== false,
-      user: req.user ? { ...publicUser(req.user), effective: effective(req.user), usage: usageToday(req.user.id) } : null,
+      profilePicker: s.mode === 'private' && s.profilePicker !== false, profileColors: COLORS,
+      user: req.user ? { ...publicUser(req.user), effective: effective(req.user), usage: usageToday(req.user.id),
+        profiles: profilesOf(req.user.session_account || accountOf(req.user)).length, chooseProfile: !!req.user.session_choose } : null,
     };
   });
 
@@ -135,7 +136,8 @@ export default async function accounts(app) {
   app.get('/api/profiles', async () => {
     const s = server();
     if (s.mode !== 'private' || s.profilePicker === false) return { enabled: false, profiles: [] };
-    const rows = db.prepare("SELECT * FROM users WHERE status = 'active' ORDER BY is_child, id").all();
+    // accounts, and profiles that open with their own PIN (a profile without a PIN opens only from its account)
+    const rows = db.prepare("SELECT * FROM users WHERE status = 'active' AND (parent_id IS NULL OR pin_hash IS NOT NULL) ORDER BY is_child, id").all();
     return { enabled: true, profiles: rows.map((u) => ({ username: u.username, displayName: u.display_name, avatarColor: u.avatar_color, isChild: !!u.is_child, lastRead: lastRead(u.id) })) };
   });
 
@@ -143,12 +145,16 @@ export default async function accounts(app) {
     const { username, password, pin, remember = true } = req.body || {};
     if (tooMany(`login:${req.ip}:${String(username).toLowerCase()}`)) return reply.code(429).send({ error: 'Too many tries. Wait 15 minutes and try again.' });
     const u = db.prepare('SELECT * FROM users WHERE username = ?').get(username || '');
-    const ok = u && (u.is_child ? await verifySecret(u.pin_hash, String(pin || password || '')) : await verifySecret(u.password_hash, String(password || '')));
-    if (!ok) return reply.code(401).send({ error: u?.is_child ? 'That PIN is not right.' : 'Wrong username or password.' });
+    // an account logs in with its password; a profile of an account with its PIN
+    const byPin = u && !u.password_hash;
+    const ok = u && (byPin ? !!u.pin_hash && await verifySecret(u.pin_hash, String(pin || password || '')) : await verifySecret(u.password_hash, String(password || '')));
+    if (!ok) return reply.code(401).send({ error: byPin ? (u.pin_hash ? 'That PIN is not right.' : 'Log in with the account this profile belongs to.') : 'Wrong username or password.' });
     if (u.status === 'pending') return reply.code(403).send({ error: 'An admin has not approved your account yet.' });
     if (u.status !== 'active') return reply.code(403).send({ error: 'This account is turned off.' });
-    setSessionCookie(reply, createSession(u.id), remember);
-    return { ok: true };
+    // an account with more profiles asks who is reading
+    const choose = !u.parent_id && profilesOf(u.id).length > 1;
+    setSessionCookie(reply, createSession(u.id, { choose }), remember);
+    return { ok: true, chooseProfile: choose };
   });
 
   app.post('/api/logout', async (req, reply) => {
@@ -193,45 +199,82 @@ export default async function accounts(app) {
     return next;
   });
 
-  // ---------- family: child profiles ----------
-  const myChild = (req, reply) => {
-    const c = db.prepare('SELECT * FROM users WHERE id = ? AND is_child = 1').get(+req.params.id);
-    if (!c || (c.parent_id !== req.user.id && req.user.role !== 'admin')) { reply.code(404).send({ error: 'Child profile not found.' }); return null; }
+  // ---------- profiles of an account (adults and kids) ----------
+  const acct = (req) => req.user.session_account || accountOf(req.user);
+  const profileOut = (u, me) => ({
+    ...publicUser(u), lastRead: lastRead(u.id), current: u.id === me.id,
+    settings: json(db.prepare('SELECT json FROM user_settings WHERE user_id = ?').get(u.id)?.json || '{}', {}),
+    bookmarks: db.prepare('SELECT COUNT(*) AS n FROM bookmarks WHERE user_id = ?').get(u.id).n,
+    groups: db.prepare('SELECT g.id, g.name FROM user_groups ug JOIN groups g ON g.id = ug.group_id WHERE ug.user_id = ?').all(u.id),
+  });
+  // a profile someone may change: in the same account, not the account itself, and the one asking is not a kid
+  const myProfile = (req, reply) => {
+    const c = db.prepare('SELECT * FROM users WHERE id = ?').get(+req.params.id);
+    const same = c && c.parent_id && c.parent_id === acct(req);
+    if (!c || ((!same || req.user.is_child) && req.user.role !== 'admin') || !c.parent_id) { reply.code(404).send({ error: 'Profile not found.' }); return null; }
     return c;
   };
 
-  app.get('/api/family', { preHandler: requireUser }, async (req) => {
-    const kids = db.prepare('SELECT * FROM users WHERE parent_id = ? AND is_child = 1 ORDER BY id').all(req.user.id);
-    return kids.map((k) => ({
-      ...publicUser(k), lastRead: lastRead(k.id),
-      settings: json(db.prepare('SELECT json FROM user_settings WHERE user_id = ?').get(k.id)?.json || '{}', {}),
-      bookmarks: db.prepare('SELECT COUNT(*) AS n FROM bookmarks WHERE user_id = ?').get(k.id).n,
-      groups: db.prepare('SELECT g.id, g.name FROM user_groups ug JOIN groups g ON g.id = ug.group_id WHERE ug.user_id = ?').all(k.id),
-    }));
+  // everyone in my account: who is reading?
+  app.get('/api/account/profiles', { preHandler: requireUser }, async (req) => profilesOf(acct(req)).map((u) => ({
+    id: u.id, displayName: u.display_name, avatarColor: u.avatar_color, isChild: !!u.is_child, hasPin: !!u.pin_hash, isAccount: !u.parent_id,
+    lastRead: lastRead(u.id), current: u.id === req.user.id, managedBy: u.managed_by || null,
+  })));
+
+  // open another profile of my account (its PIN when it has one)
+  app.post('/api/account/switch', { preHandler: requireUser }, async (req, reply) => {
+    const { id, pin } = req.body || {};
+    const target = profilesOf(acct(req)).find((u) => u.id === +id);
+    if (!target) return reply.code(404).send({ error: 'Profile not found.' });
+    if (target.pin_hash && target.id !== req.user.id) {
+      if (tooMany(`pin:${req.ip}:${target.id}`)) return reply.code(429).send({ error: 'Too many tries. Wait 15 minutes and try again.' });
+      if (!(await verifySecret(target.pin_hash, String(pin || '')))) return reply.code(401).send({ error: 'That PIN is not right.' });
+    }
+    db.prepare('UPDATE sessions SET user_id = ?, choose = 0 WHERE token_hash = ?').run(target.id, req.user.session_hash);
+    return { ok: true };
   });
+
+  app.get('/api/family', { preHandler: requireUser }, async (req) => profilesOf(acct(req)).filter((u) => u.parent_id).map((u) => profileOut(u, req.user)));
 
   app.post('/api/family', { preHandler: requireUser }, async (req, reply) => {
     if (req.user.is_child) return reply.code(403).send({ error: 'Children cannot add profiles.' });
-    const { name, pin, groupId } = req.body || {};
-    if (!name || !/^\d{4}$/.test(String(pin || ''))) return reply.code(400).send({ error: 'Give a name and a 4-digit PIN.' });
-    const base = name.toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 20) || 'child';
+    const { name, pin, groupId, kid = true, color, managedBy } = req.body || {};
+    if (!name?.trim()) return reply.code(400).send({ error: 'Give the profile a name.' });
+    if (pin != null && pin !== '' && !/^\d{4}$/.test(String(pin))) return reply.code(400).send({ error: 'The PIN must be 4 digits.' });
+    const account = acct(req);
+    const base = name.toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 20) || 'profile';
     let username = base; let i = 1;
     while (db.prepare('SELECT 1 FROM users WHERE username = ?').get(username)) username = `${base}${++i}`;
-    const id = db.prepare(`INSERT INTO users (username, display_name, pin_hash, role, is_child, parent_id, avatar_color, language, created_at)
-      VALUES (?, ?, ?, 'reader', 1, ?, ?, ?, ?)`).run(username, name.slice(0, 40), await hashSecret(String(pin)), req.user.id, '#2C4A6B', req.user.language, now()).lastInsertRowid;
-    const kids = groupId ? db.prepare('SELECT id FROM groups WHERE id = ?').get(groupId) : db.prepare("SELECT id FROM groups WHERE ai_style = 'kids' ORDER BY id LIMIT 1").get();
-    if (kids) db.prepare('INSERT OR IGNORE INTO user_groups (user_id, group_id) VALUES (?, ?)').run(id, kids.id);
-    emit('user.created', { id, username, child: true });
+    const family = profilesOf(account);
+    const manager = kid ? (family.find((u) => u.id === +managedBy && !u.is_child)?.id || req.user.id) : null;
+    const id = db.prepare(`INSERT INTO users (username, display_name, pin_hash, role, is_child, parent_id, managed_by, avatar_color, language, created_at)
+      VALUES (?, ?, ?, 'reader', ?, ?, ?, ?, ?, ?)`).run(username, name.trim().slice(0, 40), pin ? await hashSecret(String(pin)) : null, kid ? 1 : 0, account, manager,
+      COLORS.includes(color) ? color : pickColor(), req.user.language, now()).lastInsertRowid;
+    if (kid) {
+      const kids = groupId ? db.prepare('SELECT id FROM groups WHERE id = ?').get(groupId) : db.prepare("SELECT id FROM groups WHERE ai_style = 'kids' ORDER BY id LIMIT 1").get();
+      if (kids) db.prepare('INSERT OR IGNORE INTO user_groups (user_id, group_id) VALUES (?, ?)').run(id, kids.id);
+    } else {
+      // a grown-up profile starts with the account's groups; an admin can change them per profile
+      db.prepare('INSERT OR IGNORE INTO user_groups (user_id, group_id) SELECT ?, group_id FROM user_groups WHERE user_id = ?').run(id, account);
+    }
+    emit('user.created', { id, username, child: !!kid, accountId: account });
     return { ok: true, id, username };
   });
 
   app.put('/api/family/:id', { preHandler: requireUser }, async (req, reply) => {
-    const c = myChild(req, reply); if (!c) return;
-    const { name, pin, settings } = req.body || {};
+    const c = myProfile(req, reply); if (!c) return;
+    const { name, pin, settings, color, kid, managedBy } = req.body || {};
     if (name) db.prepare('UPDATE users SET display_name = ? WHERE id = ?').run(name.slice(0, 40), c.id);
-    if (pin !== undefined) {
+    if (color && COLORS.includes(color)) db.prepare('UPDATE users SET avatar_color = ? WHERE id = ?').run(color, c.id);
+    if (pin === null || pin === '') db.prepare('UPDATE users SET pin_hash = NULL WHERE id = ?').run(c.id);
+    else if (pin !== undefined) {
       if (!/^\d{4}$/.test(String(pin))) return reply.code(400).send({ error: 'The PIN must be 4 digits.' });
       db.prepare('UPDATE users SET pin_hash = ? WHERE id = ?').run(await hashSecret(String(pin)), c.id);
+    }
+    if (kid !== undefined) db.prepare('UPDATE users SET is_child = ?, managed_by = CASE WHEN ? THEN COALESCE(managed_by, ?) ELSE NULL END WHERE id = ?').run(kid ? 1 : 0, kid ? 1 : 0, req.user.id, c.id);
+    if (managedBy !== undefined) {
+      const m = profilesOf(acct(req)).find((u) => u.id === +managedBy && !u.is_child);
+      if (m) db.prepare('UPDATE users SET managed_by = ? WHERE id = ?').run(m.id, c.id);
     }
     if (settings) {
       const cur = json(db.prepare('SELECT json FROM user_settings WHERE user_id = ?').get(c.id)?.json || '{}', {});
@@ -241,8 +284,18 @@ export default async function accounts(app) {
   });
 
   app.delete('/api/family/:id', { preHandler: requireUser }, async (req, reply) => {
-    const c = myChild(req, reply); if (!c) return;
+    const c = myProfile(req, reply); if (!c) return;
     db.prepare('DELETE FROM users WHERE id = ?').run(c.id);
+    return { ok: true };
+  });
+
+  // a PIN on my own profile (also on the account itself): asked when someone opens it from "Who's reading?"
+  app.put('/api/me/pin', { preHandler: requireUser }, async (req, reply) => {
+    if (req.user.is_child) return reply.code(403).send({ error: 'A parent manages this profile.' });
+    const { pin } = req.body || {};
+    if (pin === null || pin === '') { db.prepare('UPDATE users SET pin_hash = NULL WHERE id = ?').run(req.user.id); return { ok: true }; }
+    if (!/^\d{4}$/.test(String(pin))) return reply.code(400).send({ error: 'The PIN must be 4 digits.' });
+    db.prepare('UPDATE users SET pin_hash = ? WHERE id = ?').run(await hashSecret(String(pin)), req.user.id);
     return { ok: true };
   });
 

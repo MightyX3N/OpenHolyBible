@@ -8,6 +8,7 @@
   import Login from './pages/Login.svelte';
   import Reader from './pages/Reader.svelte';
   import Library from './pages/Library.svelte';
+  import Who from './pages/Who.svelte';
   import Translations from './pages/Translations.svelte';
   import Upload from './pages/Upload.svelte';
   import Settings from './pages/Settings.svelte';
@@ -33,6 +34,9 @@
       if (p === '/signup' && s.mode === 'public') return { c: Signup };
       return { c: Login };
     }
+    if (p === '/who') return { c: Who };
+    // an account with several profiles asks who is reading first
+    if (session.user.chooseProfile && p !== '/family') return { redirect: `/who?next=${encodeURIComponent(p === '/' || PUBLIC.includes(p) ? '/read' : p + (location.search || ''))}` };
     if (p === '/' || PUBLIC.includes(p)) return { redirect: '/read' };
     if (p === '/read') return { c: Reader };
     if (p === '/library') return { c: Library };

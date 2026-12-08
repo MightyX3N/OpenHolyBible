@@ -99,8 +99,8 @@
             <label class="field">{t('Display name')}<input class="input" bind:value={displayName} onchange={saveAccount}></label>
             <label class="field">{t('App language')}<select class="input" bind:value={language} onchange={saveAccount}>{#each LANGUAGES as l}<option value={l.code}>{l.name}</option>{/each}</select></label>
           </div>
-          <div class="row"><button type="button" class="btn2" onclick={() => (pw = { current: '', next: '', next2: '' })}>{t('Change password')}</button>
-            <button type="button" class="btn2" onclick={everywhere}>{t('Log out on all devices')}</button><a class="btn2" href="/family">{t('Family and child profiles')}</a></div>
+          <div class="row">{#if session.user?.isAccount}<button type="button" class="btn2" onclick={() => (pw = { current: '', next: '', next2: '' })}>{t('Change password')}</button>{/if}
+            <button type="button" class="btn2" onclick={everywhere}>{t('Log out on all devices')}</button><a class="btn2" href="/family">{t('Profiles')}</a>{#if session.user?.profiles > 1}<a class="btn2" href="/who?next=%2Fsettings">{t('Switch profile')}</a>{/if}</div>
         </section>
       </div>
     </div>

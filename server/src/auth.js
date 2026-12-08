@@ -13,10 +13,17 @@ export const verifySecret = async (hash, s) => {
 export const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
 export const randomToken = (bytes = 32) => crypto.randomBytes(bytes).toString('base64url');
 
-export function createSession(userId) {
+/** the account a profile belongs to (an account is its own first profile) */
+export const accountOf = (u) => (u ? u.parent_id || u.id : null);
+export function profilesOf(accountId) {
+  return db.prepare("SELECT * FROM users WHERE (id = ? OR parent_id = ?) AND status = 'active' ORDER BY (id != ?), is_child, id").all(accountId, accountId, accountId);
+}
+
+export function createSession(userId, { choose = false } = {}) {
   const token = randomToken();
-  db.prepare('INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)')
-    .run(sha256(token), userId, now(), now() + SESSION_DAYS * 86400e3);
+  const u = db.prepare('SELECT id, parent_id FROM users WHERE id = ?').get(userId);
+  db.prepare('INSERT INTO sessions (token_hash, user_id, created_at, expires_at, account_id, choose) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(sha256(token), userId, now(), now() + SESSION_DAYS * 86400e3, accountOf(u), choose ? 1 : 0);
   return token;
 }
 
@@ -31,7 +38,7 @@ export function setSessionCookie(reply, token, remember = true) {
 export function userFromRequest(req) {
   const token = req.cookies?.[COOKIE];
   if (!token) return null;
-  const row = db.prepare(`SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id
+  const row = db.prepare(`SELECT u.*, s.account_id AS session_account, s.choose AS session_choose, s.token_hash AS session_hash FROM sessions s JOIN users u ON u.id = s.user_id
     WHERE s.token_hash = ? AND s.expires_at > ?`).get(sha256(token), now());
   if (!row || row.status !== 'active') return null;
   if (!row.last_active || now() - row.last_active > 60e3) {
@@ -46,6 +53,7 @@ export function publicUser(u) {
     id: u.id, username: u.username, displayName: u.display_name, email: u.email || '',
     role: u.role, status: u.status, isChild: !!u.is_child, parentId: u.parent_id,
     avatarColor: u.avatar_color, language: u.language, hasPin: !!u.pin_hash,
+    accountId: u.parent_id || u.id, isAccount: !u.parent_id, managedBy: u.managed_by || null,
   };
 }
 

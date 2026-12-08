@@ -27,6 +27,7 @@ export default async function admin(app) {
     return db.prepare('SELECT * FROM users ORDER BY status DESC, id').all().map((u) => {
       const p = db.prepare('SELECT p.chapter, b.name AS book, t.short_name AS tr FROM progress p LEFT JOIN books b ON b.translation_id = p.translation_id AND b.book_id = p.book_id LEFT JOIN translations t ON t.id = p.translation_id WHERE p.user_id = ?').get(u.id);
       return { ...publicUser(u), lastActive: u.last_active, reading: p?.book ? `${p.book} ${p.chapter} · ${p.tr}` : null,
+        accountName: u.parent_id ? db.prepare('SELECT display_name FROM users WHERE id = ?').get(u.parent_id)?.display_name || null : null,
         groups: db.prepare('SELECT g.id, g.name FROM user_groups ug JOIN groups g ON g.id = ug.group_id WHERE ug.user_id = ?').all(u.id) };
     });
   });

@@ -238,6 +238,12 @@ const MIGRATIONS = [
     book_id TEXT NOT NULL, chapter INTEGER NOT NULL, verse INTEGER NOT NULL DEFAULT 1, updated_at INTEGER NOT NULL,
     PRIMARY KEY (user_id, translation_id)) WITHOUT ROWID;
    INSERT OR IGNORE INTO reading_places SELECT user_id, translation_id, book_id, chapter, verse, updated_at FROM progress;`,
+  // an account holds profiles: profiles have parent_id = the account; kids are looked after by one of its profiles.
+  // A session belongs to the account that logged in and shows one of its profiles; "choose" = ask who is reading.
+  `ALTER TABLE users ADD COLUMN managed_by INTEGER REFERENCES users(id) ON DELETE SET NULL;
+   ALTER TABLE sessions ADD COLUMN account_id INTEGER REFERENCES users(id) ON DELETE CASCADE;
+   ALTER TABLE sessions ADD COLUMN choose INTEGER NOT NULL DEFAULT 0;
+   UPDATE users SET managed_by = parent_id WHERE is_child = 1;`,
 ];
 
 db.exec('CREATE TABLE IF NOT EXISTS _migrations (n INTEGER PRIMARY KEY)');

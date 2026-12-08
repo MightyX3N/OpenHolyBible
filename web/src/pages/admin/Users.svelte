@@ -54,7 +54,7 @@
   <section class="card"><div class="head"><h2>{t('People')}</h2><span class="badge b-grey">{t('{n} people', { n: people.length })}</span></div>
     <div class="scrollx"><table class="t"><thead><tr><th scope="col">{t('Name')}</th><th scope="col">{t('Role')}</th><th scope="col">{t('Reading')}</th><th scope="col">{t('Last active')}</th><th scope="col"><span class="sr">{t('Actions')}</span></th></tr></thead><tbody>
       {#each people as u (u.id)}
-        <tr><td><span class="row" style="gap:10px;flex-wrap:nowrap"><span class="avatar" style="background:{u.avatarColor}">{u.displayName[0]}</span><strong>{u.displayName}</strong>{#if u.isChild}<span class="badge b-cc">{t('Kids')}</span>{/if}{#if u.status === 'disabled'}<span class="badge b-nd">{t('Turned off')}</span>{/if}</span></td>
+        <tr><td><span class="row" style="gap:10px;flex-wrap:nowrap"><span class="avatar" style="background:{u.avatarColor}">{u.displayName[0]}</span><strong>{u.displayName}</strong>{#if u.isChild}<span class="badge b-cc">{t('Kids')}</span>{/if}{#if u.accountName}<span class="note" style="white-space:nowrap">{t('profile of {name}', { name: u.accountName })}</span>{/if}{#if u.status === 'disabled'}<span class="badge b-nd">{t('Turned off')}</span>{/if}</span></td>
           <td><span class="badge {u.role === 'admin' ? 'b-key' : 'b-grey'}">{u.role === 'admin' ? t('Admin') : t('Reader')}</span></td>
           <td>{u.reading || '–'}</td><td>{when(u.lastActive)}</td>
           <td style="text-align:right"><button type="button" class="small" onclick={() => (manage = { ...u, groupIds: u.groups.map((g) => g.id) })}>{t('Manage')}</button></td></tr>

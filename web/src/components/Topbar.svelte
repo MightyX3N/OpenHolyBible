@@ -25,7 +25,8 @@
         <p>{session.user?.displayName}</p>
         {#if compact}{#each items as it}<a href={it.href} role="menuitem" onclick={() => (open = false)}>{it.label}</a>{/each}{/if}
         {#if !session.user?.isChild}<a href="/settings" role="menuitem" onclick={() => (open = false)}>{t('My settings')}</a>{/if}
-        {#if !session.user?.isChild}<a href="/family" role="menuitem" onclick={() => (open = false)}>{t('Family')}</a>{/if}
+        {#if session.user?.profiles > 1}<a href="/who?next={encodeURIComponent(route.path)}" role="menuitem" onclick={() => (open = false)}>{t('Switch profile')}</a>{/if}
+        {#if !session.user?.isChild}<a href="/family" role="menuitem" onclick={() => (open = false)}>{t('Profiles')}</a>{/if}
         <button type="button" role="menuitem" onclick={logout}>{t('Log out')}</button>
       </div>
     {/if}
