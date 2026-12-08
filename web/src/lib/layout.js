@@ -61,7 +61,8 @@ function words(text, lang) {
 
 export function metrics(pw, ph, fs) {
   const padX = Math.round(Math.min(40, Math.max(18, pw * 0.06)));
-  const padTop = Math.round(Math.min(36, Math.max(18, pw * 0.04)));
+  // the top margin holds the running head
+  const padTop = Math.round(Math.min(52, Math.max(34, pw * 0.07)));
   const padBottom = 44;
   const lh = Math.round(fs * 1.6);
   return { padX, padTop, padBottom, lh, width: pw - padX * 2 - 2, height: ph - padTop - padBottom };
@@ -92,7 +93,7 @@ function styled(f, t) {
  * numbers: show verse numbers and "Book N" titles (Bibles). Without numbers (other books) every chapter starts a new page.
  * Returns pages: [{html, keys, start:{key, part}, lines:{chapterKey: n}, book, chapter}]
  */
-export function layoutPages(chapters, { pw, ph, fs, serif, lang = 'en', dir = 'ltr', numbers = true, assetBase = '' }) {
+export function layoutPages(chapters, { pw, ph, fs, serif, lang = 'en', dir = 'ltr', numbers = true, assetBase = '', titlePage = null }) {
   const f = fontFamilies();
   const body = serif ? f.serif : f.sans;
   const m = metrics(pw, ph, fs);
@@ -105,7 +106,8 @@ export function layoutPages(chapters, { pw, ph, fs, serif, lang = 'en', dir = 'l
   const pages = [];
   let page = null;
   let curBook = null; let curCh = null;
-  const newPage = () => { page = { parts: [], used: 0, keys: [], start: null, lines: {}, book: curBook, chapter: curCh }; pages.push(page); };
+  let curHead = null;
+  const newPage = () => { page = { parts: [], used: 0, keys: [], start: null, lines: {}, book: curBook, chapter: curCh, head: curHead, opener: false }; pages.push(page); };
   const room = () => m.height - page.used;
   const addKey = (k) => { if (k && page.keys[page.keys.length - 1] !== k) page.keys.push(k); };
 
@@ -116,7 +118,7 @@ export function layoutPages(chapters, { pw, ph, fs, serif, lang = 'en', dir = 'l
     return measure(fontFor(it.f, fsz), it.t);
   };
   /** wrap styled items into lines; items glued to the one before (verse number + word, note marks) stay together */
-  function wrap(items, firstW, restW, fsz) {
+  function wrap(items, firstW, restW, fsz, capN = 0, capW = 0) {
     const space = measure(fontFor('', fsz), ' ');
     // join glued items into unbreakable groups
     const groups = [];
@@ -127,7 +129,7 @@ export function layoutPages(chapters, { pw, ph, fs, serif, lang = 'en', dir = 'l
     }
     const gw = (g) => g.items.reduce((s, it) => s + wordW(it, fsz), 0);
     const lines = []; let line = []; let w = 0;
-    const maxW = () => (lines.length ? restW : firstW);
+    const maxW = () => (lines.length < capN ? firstW - capW : lines.length ? restW : firstW);
     for (const g of groups) {
       const width = gw(g);
       const gap = line.length ? space : 0;
@@ -177,14 +179,33 @@ export function layoutPages(chapters, { pw, ph, fs, serif, lang = 'en', dir = 'l
   const titleSize = (big) => Math.round(fs * (big ? 1.8 : 1.4));
 
   newPage();
+  // a title page in front of a book: its cover, title and author
+  if (titlePage) {
+    const coverH = titlePage.cover ? Math.round(m.height * 0.5) : 0;
+    const tfs = Math.round(fs * 1.9);
+    page.parts.push(`<div class="bk-tp" style="height:${m.height}px">${titlePage.cover ? `<img src="${esc(titlePage.cover)}" alt="" style="max-height:${coverH}px;max-width:${Math.round(m.width * 0.7)}px">` : '<span class="bk-orn">❦</span>'}<div class="t" style="font-size:${tfs}px">${esc(titlePage.title || '')}</div>${titlePage.author ? `<div class="a" style="font-size:${Math.round(fs * 0.9)}px">${esc(titlePage.author)}</div>` : ''}</div>`);
+    page.opener = true; page.titlePage = true;
+    newPage();
+  }
   let prevBook = null;
   for (const ch of chapters) {
     const ck = chapterKey(ch.bookId, ch.chapter);
     curBook = ch.bookId; curCh = ch.chapter;
     const bookStart = ch.bookId !== prevBook && ch.chapter === 1;
     // a Bible book starts on a new page; in other books every chapter does
+    // the running head: the chapter's own title in a book, "Genesis 6" in a Bible
+    curHead = numbers ? `${ch.bookName} ${ch.chapter}` : (blocksOf(ch).find((b) => b.t === 'h' && b.l <= 2 && b.s !== 'k')?.c || []).map(runText).join('').trim() || String(ch.title || '').replace(/^.*?:\s*/, '');
     if ((ch.bookId !== prevBook || !numbers) && page.parts.length) newPage();
     page.book ??= ch.bookId; page.chapter ??= ch.chapter;
+    if (!page.parts.length) page.head = curHead;
+    // a book's chapter opens lower on its own page, like a printed book; a part with only a title sits lower still
+    let opening = !numbers && !page.parts.length;
+    if (opening) {
+      const textless = !blocksOf(ch).some((b) => b.t === 'p' || b.t === 'img');
+      const drop = Math.round(m.height * (textless ? 0.28 : 0.1));
+      page.parts.push(`<div style="height:${drop}px"></div>`); page.used += drop; page.opener = true;
+    }
+    if (numbers && bookStart && !page.parts.length) page.opener = true;
     prevBook = ch.bookId;
     const countLine = () => { page.lines[ck] = (page.lines[ck] || 0) + 1; };
     let afterHead = true;
@@ -209,6 +230,22 @@ export function layoutPages(chapters, { pw, ph, fs, serif, lang = 'en', dir = 'l
         const lvl = b.l || 3;
         const txt = (b.c || []).map(runText).join('').trim();
         if (!txt) continue;
+        if (b.s === 'k') {
+          // the small line over a chapter's title ("Chapter One", "4")
+          const kfs = Math.round(fs * 0.7); const kh = Math.round(kfs * 2.2);
+          if (room() < kh + m.lh * 3) newPage();
+          page.parts.push(`<div class="bk-kick" style="height:${kh}px;line-height:${kh}px;font-size:${kfs}px">${esc(txt)}</div>`);
+          page.used += kh; countLine(); afterHead = true; continue;
+        }
+        if (opening && lvl <= 2) {
+          const size = Math.round(fs * 1.75); const font = `500 ${size}px ${body}`; const hl = Math.round(size * 1.2);
+          const out = []; let line = '';
+          for (const w of txt.split(/\s+/)) { const t2 = line ? `${line} ${w}` : w; if (line && measure(font, t2) > m.width * 0.9) { out.push(line); line = w; } else line = t2; }
+          if (line) out.push(line);
+          const after = Math.round(fs * 1.4); const rule = Math.round(fs * 0.9);
+          page.parts.push(`<div class="bk-open" style="line-height:${hl}px;font-size:${size}px;margin-bottom:${after}px">${out.map(esc).join('<br>')}<span class="bk-rule" style="margin-top:${rule}px"></span></div>`);
+          page.used += out.length * hl + rule + 1 + after; countLine(); afterHead = true; continue;
+        }
         const nextIsText = () => m.lh;
         if (lvl >= 3) {
           const ls = hs * 0.04; const out = []; let line = '';
@@ -295,21 +332,35 @@ export function layoutPages(chapters, { pw, ph, fs, serif, lang = 'en', dir = 'l
         });
       }
       if (pendingSup) items.push({ key, t: pendingSup, sup: true, part: partOf[key] });
+      // the first paragraph of a book's chapter starts with a large first letter over three lines
+      let cap = null;
+      if (opening && !numbers && !s && items.length && items[0].t && /\p{L}/u.test(items[0].t)) {
+        const t0 = items[0].t; const n = (t0.match(/^[‘“'"(]*\p{L}/u) || [''])[0].length;
+        if (n && t0.length > n) {
+          const capN = 3; const capSize = Math.round(m.lh * capN * 0.82);
+          const capFont = `500 ${capSize}px ${body}`;
+          cap = { letter: t0.slice(0, n), n: capN, w: Math.ceil(measure(capFont, t0.slice(0, n))) + Math.round(fs * 0.35), size: capSize };
+          items[0] = { ...items[0], t: t0.slice(n) };
+          firstIndent = 0; restIndent = 0;
+        }
+      }
+      opening = false;
       // explicit line breaks: wrap the pieces separately
       const pieces = [[]];
       for (const it of items) { if (it.br) pieces.push([]); else pieces[pieces.length - 1].push(it); }
       const avail = m.width - rightIndent;
       const lines = [];
-      pieces.forEach((pc, pi) => { if (pc.length) for (const l of wrap(pc, avail - (pi === 0 ? firstIndent : restIndent), avail - restIndent, fsz)) lines.push({ items: l, first: pi === 0 && !lines.length }); });
+      pieces.forEach((pc, pi) => { if (pc.length) for (const l of wrap(pc, avail - (pi === 0 ? firstIndent : restIndent), avail - restIndent, fsz, pi === 0 && cap ? cap.n : 0, cap ? cap.w : 0)) lines.push({ items: l, first: pi === 0 && !lines.length }); });
       const nextB = blocks[bi + 1];
       const gapAfter = poetry ? (nextB && /^q\d/.test(nextB.s || '') ? 0 : Math.round(fs * 0.4)) : s === 'li' ? Math.round(fs * 0.15) : Math.round(fs * 0.4);
       const cls = s === 'd' ? 'ln d' : s === 'c' ? 'ln c' : poetry ? 'ln q' : 'ln';
       lines.forEach((ln, li) => {
         if (room() < lh) newPage();
-        const ind = ln.first ? firstIndent : restIndent;
+        const ind = cap && li < cap.n ? cap.w : ln.first ? firstIndent : restIndent;
         const ga = li === lines.length - 1 ? gapAfter : 0;
-        const html = lineHtml(ln.items);
-        page.parts.push(`<div class="${cls}" style="height:${lh}px;line-height:${lh}px${s === 'd' ? `;font-size:${fsz}px` : ''}${ind ? `;padding-${startSide}:${Math.round(ind)}px` : ''}${ga ? `;margin-bottom:${ga}px` : ''}">${html}</div>`);
+        let html = lineHtml(ln.items);
+        if (cap && li === 0) html = `<span class="bk-cap" style="font-size:${cap.size}px;line-height:${cap.size}px;${startSide}:0">${esc(cap.letter)}</span>${html}`;
+        page.parts.push(`<div class="${cls}" style="height:${lh}px;line-height:${lh}px${cap && li === 0 ? ';position:relative' : ''}${s === 'd' ? `;font-size:${fsz}px` : ''}${ind ? `;padding-${startSide}:${Math.round(ind)}px` : ''}${ga ? `;margin-bottom:${ga}px` : ''}">${html}</div>`);
         page.used += lh + ga; countLine();
         // the next line of a verse is the next "part" of it (to find the same place after a new layout)
         const seen = new Set();
@@ -320,10 +371,13 @@ export function layoutPages(chapters, { pw, ph, fs, serif, lang = 'en', dir = 'l
     }
   }
 
-  return pages.filter((pg) => pg.parts.length).map((pg) => ({
+  const out = pages.filter((pg) => pg.parts.length).map((pg) => ({
     html: pg.parts.join(''), keys: pg.keys, start: pg.start || { key: pg.keys[0], part: 0 }, lines: pg.lines, book: pg.book, chapter: pg.chapter,
-    first: pg.keys[0] || null, last: pg.keys[pg.keys.length - 1] || null,
+    first: pg.keys[0] || null, last: pg.keys[pg.keys.length - 1] || null, head: pg.head, opener: pg.opener, titlePage: !!pg.titlePage,
   }));
+  // the title page stands for the start of the book
+  if (out[0]?.titlePage && out[1]) { out[0].start = out[1].start; out[0].book = out[1].book; out[0].chapter = out[1].chapter; }
+  return out;
 }
 
 /** One long flowing text (scroll mode). */

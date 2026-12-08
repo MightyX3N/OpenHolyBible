@@ -918,4 +918,10 @@ export default {
  "Choose a file": "Vælg en fil",
  "Light": "Lys",
  "Clean": "Ren",
+ "Selected verse": "Valgt vers",
+ "Bookmarked": "Bogmærket",
+ "Copied": "Kopieret",
+ "Explain {ref}": "Forklar {ref}",
+ "Tap a verse to choose it, or ask about this page below. The AI only runs when you ask.": "Tryk på et vers for at vælge det, eller spørg om siden herunder. AI'en kører kun, når du spørger.",
+ "saved answer": "gemt svar",
 };

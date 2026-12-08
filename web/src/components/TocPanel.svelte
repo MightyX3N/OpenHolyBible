@@ -15,13 +15,22 @@
     toc.forEach((e, i) => { const at = [ord(e.book), e.chapter]; if (at[0] < here[0] || (at[0] === here[0] && at[1] <= here[1])) cur = i; });
     return cur;
   });
-  let openBook = $state(null);
-  $effect(() => { openBook = bookId; });
+  // the book the reader is in starts open; after that only the reader opens and closes books
+  let openBook = $state(bookId);
   const titleOf = (b, c) => { let best = null; for (const e of toc) if (e.book === b && e.chapter <= c) best = e; return best?.title; };
   const markLabel = (m) => (isDoc ? `${titleOf(m.book_id, m.chapter) || t('Section {n}', { n: m.chapter })}` : `${nameOf(m.book_id)} ${m.chapter}:${m.verse}`);
 
   let list;
-  $effect(() => { current; openBook; tick().then(() => list?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'center' })); });
+  // when the contents open, the place being read is in view; after that the list stays where the reader puts it
+  $effect(() => { if (list) tick().then(() => list.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'center' })); });
+  /** open or close a book's chapters, keeping the tapped book where it is on the screen */
+  async function toggle(b) {
+    const row = list.querySelector(`[data-b="${b.id}"]`); const before = row?.getBoundingClientRect().top;
+    openBook = openBook === b.id ? null : b.id;
+    await tick();
+    const after = list.querySelector(`[data-b="${b.id}"]`)?.getBoundingClientRect().top;
+    if (before != null && after != null) list.scrollTop += after - before;
+  }
 </script>
 
 {#if drawer}<div class="toc-dim" role="presentation" onclick={() => onClose?.()}></div>{/if}
@@ -36,8 +45,8 @@
     {:else}
       {#each books as b}
         <li>
-          <a href="#{b.id}.1" class="top" aria-current={b.id === bookId} aria-expanded={openBook === b.id}
-            onclick={(ev) => { ev.preventDefault(); if (openBook === b.id && b.chapters > 1) openBook = null; else if (b.chapters > 1) openBook = b.id; else onPick?.(b.id, 1); }}>{b.name}</a>
+          <a href="#{b.id}.1" class="top" data-b={b.id} aria-current={b.id === bookId} aria-expanded={openBook === b.id}
+            onclick={(ev) => { ev.preventDefault(); if (b.chapters > 1) toggle(b); else onPick?.(b.id, 1); }}>{b.name}</a>
           {#if openBook === b.id && b.chapters > 1}
             <ol class="chs" aria-label={b.name}>
               {#each Array.from({ length: b.chapters }, (_, i) => i + 1) as c}

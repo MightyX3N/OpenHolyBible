@@ -186,7 +186,8 @@
   let saveTimer;
   function onPage(p) {
     if (!p.bookId) return;
-    if (focus && (p.byUser || !p.visibleKeys.some((k) => k.startsWith(`${focus}.`)))) focus = null;
+    // the chapter asked for stops being "current" once the reader turns away from it (a report from before the jump does not count)
+    if (focus && (p.byUser || (p.targetNonce === target?.nonce && !p.visibleKeys.some((k) => k.startsWith(`${focus}.`))))) focus = null;
     if (p.byUser && autoHide) bars = false;
     pos = p;
     // keep the target on the current place (same nonce, so nothing moves): a book that is shown again (full page, rewrite off) opens here
@@ -204,13 +205,24 @@
     if (r) openAt(r.bookId, r.chapter, null, { atEnd: dirn === 'prev' });
   }
 
+  // tapping a verse selects it and shows what can be done with it; the AI only runs when asked to explain
   function tapVerse(ref) {
     selected = selected?.key === ref.key ? null : ref;
-    if (selected) {
-      if (aiTab === 'rewrite') aiTab = 'explain';
-      // the tap's own click lands on the backdrop that opens with the sheet; aiOpenedAt lets the backdrop ignore it
-      if (session.user?.effective?.features?.aiHelper && session.status?.ai !== false) { if (!aiOpen) aiOpenedAt = Date.now(); aiOpen = true; }
-    }
+  }
+  const aiOn = $derived(!!session.user?.effective?.features?.aiHelper && session.status?.ai !== false);
+  let askNow = $state(0);
+  function explainSelected() {
+    if (aiTab === 'rewrite') aiTab = 'explain';
+    if (!aiOpen) aiOpenedAt = Date.now();
+    aiOpen = true; askNow++;
+  }
+  let copied = $state(false);
+  async function copySelected() {
+    if (!selected) return;
+    const ch = chapterData(selected.bookId, selected.chapter);
+    const v = ch?.verses.find((x) => x.verse === selected.verse);
+    const ref = tr?.kind === 'document' ? docTitle(selected.bookId, selected.chapter) : `${nameOf(selected.bookId)} ${selected.chapter}:${selected.verse}`;
+    try { await navigator.clipboard.writeText(`${v?.text || ''}\n— ${ref} (${tr?.shortName || tr?.name})`); copied = true; setTimeout(() => (copied = false), 1500); } catch {}
   }
   function tapBlank() { if (selected) selected = null; else if (autoHide) bars = !bars; }
 
@@ -356,7 +368,7 @@
     chapterTitle={tr?.kind === 'document' ? docTitle(selected?.bookId || book, selected?.chapter || chapterN) : null} from={selected?.verse} to={selected?.verse}
     pageFrom={pos.firstVerse} pageTo={pos.lastVerse} selKey={selected?.key} ai={aiState} {mode} bind:tab={aiTab}
     rewriteOn={!!rewrite} onClose={() => (aiOpen = false)} onJump={(r) => { jumpTo(r); if (!wide) aiOpen = false; }}
-    onRewrite={(r) => { rewrite = r ? { ...r, bookId: book, chapter: chapterN } : null; }} />
+    onRewrite={(r) => { rewrite = r ? { ...r, bookId: book, chapter: chapterN } : null; }} {askNow} />
 {/snippet}
 
 {#snippet books_(fill)}
@@ -376,7 +388,7 @@
         layout={settings.pages || 'auto'} {fill} turn={turnMode} lang={trLang} dir={tr.direction || 'ltr'} numbers={tr.kind !== 'document'} assetBase={assetBase} label={t('AI version')} onVerseTap={tapVerse} onBlankTap={tapBlank} {onEdge} {onPage} />
     {:else}
       <Book bind:this={bookRef} chapters={segChapters} {target} {focus} selected={selected?.key} playing={playingKey} {marks} {fontSize} {serif}
-        layout={settings.pages || 'auto'} {fill} turn={turnMode} lang={trLang} dir={tr.direction || 'ltr'} numbers={tr.kind !== 'document'} assetBase={assetBase} label={chapterLabel} onVerseTap={tapVerse} onBlankTap={tapBlank} onNoteTap={(n) => (noteOpen = n)} {onNeed} {onEdge} {onPage} />
+        layout={settings.pages || 'auto'} {fill} turn={turnMode} lang={trLang} dir={tr.direction || 'ltr'} numbers={tr.kind !== 'document'} assetBase={assetBase} bookTitle={tr.kind === 'document' ? tr.name : ''} titlePage={tr.kind === 'document' && segChapters[0]?.chapter === 1 ? { title: tr.name, author: tr.author, cover: tr.cover } : null} label={chapterLabel} onVerseTap={tapVerse} onBlankTap={tapBlank} onNoteTap={(n) => (noteOpen = n)} {onNeed} {onEdge} {onPage} />
     {/if}
   </div>
 {/snippet}
@@ -403,6 +415,16 @@
     <div class="playwrap" style="bottom:{autoHide && !bars ? 0 : footH}px">
       <Player {tr} book={playCh.bookId} bookName={playCh.bookName} chapter={playCh.chapter} verses={playVerses} options={audioOptions} bind:source bind:autoTurn bind:speed startVerse={playStart} variant="bar"
         autostart={true} onVerse={onVerseAudio} {onChapterEnd} onVoiceClick={() => (showVoices = true)} onClose={() => (playerOn = false)} />
+    </div>
+  {/if}
+  {#if selected && !(aiOpen && !wide)}
+    <div class="vbar" role="toolbar" aria-label={t('Selected verse')} style="bottom:{(autoHide && !bars ? 0 : footH) + 12}px">
+      <span class="vref">{tr?.kind === 'document' ? docTitle(selected.bookId, selected.chapter) : `${nameOf(selected.bookId)} ${selected.chapter}:${selected.verse}`}</span>
+      {#if aiOn}<button type="button" class="vb ai-b" onclick={explainSelected}><Icon name="spark" size={20} />{t('Explain')}</button>{/if}
+      <button type="button" class="vb" onclick={openMark}><Icon name="bookmark" size={20} />{markedHere ? t('Bookmarked') : t('Bookmark')}</button>
+      {#if audioOptions?.enabled && (audioOptions.recordings.length || audioOptions.voices.length)}<button type="button" class="vb" onclick={listen}><Icon name="headphones" size={20} />{t('Listen')}</button>{/if}
+      <button type="button" class="vb" onclick={copySelected}><Icon name="copy" size={20} />{copied ? t('Copied') : t('Copy')}</button>
+      <button type="button" class="vb x" aria-label={t('Close')} onclick={() => (selected = null)}><Icon name="close" size={18} /></button>
     </div>
   {/if}
   <footer class="rbot" bind:clientHeight={footH}>
@@ -476,6 +498,12 @@
   .act:hover { background: var(--bg); }
   .act[aria-pressed='true'] { color: var(--accent); }
   .ai-b { color: var(--accent); }
+  .vbar { position: absolute; left: 50%; transform: translateX(-50%); z-index: 30; display: flex; align-items: center; gap: 2px; padding: 6px; border-radius: 18px; background: var(--paper); box-shadow: 0 10px 30px rgba(0,0,0,.22); max-width: calc(100% - 16px); overflow-x: auto; scrollbar-width: none; animation: vin .15s ease-out; }
+  @keyframes vin { from { opacity: 0; transform: translate(-50%, 6px); } }
+  .vref { padding: 0 10px 0 8px; font: 600 13px var(--sans); color: var(--accent); white-space: nowrap; }
+  .vb { display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 58px; min-height: 48px; padding: 4px 6px; border: 0; border-radius: 12px; background: none; color: var(--ink); font: 500 11px var(--sans); cursor: pointer; white-space: nowrap; }
+  .vb:hover { background: var(--bg); }
+  .vb.x { min-width: 40px; color: var(--muted2); justify-content: center; }
   .playwrap { position: absolute; left: 0; right: 0; z-index: 19; transition: bottom .22s ease; }
   /* touch screens: the page fills the screen and the bars lie over it */
   .reader.overlay .rtop { position: absolute; top: 0; left: 0; right: 0; }

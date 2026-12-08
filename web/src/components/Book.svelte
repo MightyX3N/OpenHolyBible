@@ -11,7 +11,7 @@
    */
   let {
     chapters = [], target = null, selected = null, playing = null, marks = {}, focus = null,
-    fontSize = 19, serif = true, layout = 'auto', fill = false, label = '', turn = 'curl', lang = 'en', dir = 'ltr', numbers = true, assetBase = '',
+    fontSize = 19, serif = true, layout = 'auto', fill = false, label = '', turn = 'curl', lang = 'en', dir = 'ltr', numbers = true, assetBase = '', bookTitle = '', titlePage = null,
     onVerseTap, onBlankTap, onPage, onNeed, onEdge, onSwipeUp, onNoteTap,
   } = $props();
 
@@ -50,7 +50,15 @@
   function pageInner(i) {
     if (i < 0 || i >= pages.length) return '';
     const m = metrics(size.w, size.h, fontSize);
-    return `<div class="bk-inner" dir="${dir}" style="--fs:${fontSize}px;font-size:${fontSize}px;padding:${m.padTop}px ${m.padX}px 0;font-family:${serif ? 'var(--serif)' : 'var(--sans)'}">${pages[i].html}</div><span class="bk-num">${pageNo(i)}</span>`;
+    const pg = pages[i];
+    // the running head: the book's title on a left page and the chapter's on a right one (a Bible: book and chapter)
+    let head = '';
+    if (!pg.opener) {
+      if (numbers) { const lc = pg.last ? +pg.last.split('.')[1] : pg.chapter; head = lc && lc !== pg.chapter ? `${pg.head}–${lc}` : pg.head; }
+      else head = two && isLeft(i) && bookTitle ? bookTitle : pg.head || bookTitle;
+    }
+    const esc2 = (t) => String(t || '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    return `<div class="bk-inner" dir="${dir}" style="--fs:${fontSize}px;font-size:${fontSize}px;padding:${m.padTop}px ${m.padX}px 0;font-family:${serif ? 'var(--serif)' : 'var(--sans)'}">${pg.html}</div>${head ? `<div class="bk-rh" style="left:${m.padX}px;right:${m.padX}px">${esc2(head)}</div>` : ''}${pg.titlePage ? '' : `<span class="bk-num">${pageNo(i)}</span>`}`;
   }
   function pageEl(i, side) {
     const d = document.createElement('div');
@@ -86,7 +94,10 @@
     size = { w: box.pw, h: box.ph }; two = box.two;
     // remember where we are, to stay there after the new layout
     const vis = visible();
-    const anchor = vis.length ? pages[vis[0]]?.start : null;
+    // the place to keep: where the reader was before the first of several new layouts in a row (zooming in steps,
+    // dragging the window's edge), so the place does not creep a page at a time
+    const anchor = keepAnchor || (vis.length ? pages[vis[0]]?.start : null);
+    keepAnchor = anchor;
     const anchorLeft = vis.length ? (two ? isLeft(vis[0]) : true) : true;
     if (!chapters.length) { pages = []; stage?.replaceChildren(); return; }
     await fontsReady(fontSize, serif);
@@ -95,7 +106,7 @@
       built = true;
       return;
     }
-    pages = layoutPages(chapters, { pw: size.w, ph: size.h, fs: fontSize, serif, lang, dir, numbers, assetBase });
+    pages = layoutPages(chapters, { pw: size.w, ph: size.h, fs: fontSize, serif, lang, dir, numbers, assetBase, titlePage });
     if (import.meta.env.DEV || window.__ohbDebug) window.__ohbPages = pages;
     const tgt = target && target.nonce !== lastTargetNonce ? target : null;
     let ti = tgt ? targetIndex(tgt) : -1;
@@ -120,7 +131,7 @@
     if (turn === 'scroll') return scrollToKey(tg.key, tg.atEnd);
     const i = targetIndex(tg);
     if (i < 0) return false;
-    pinned = tg;
+    pinned = tg; keepAnchor = null;
     if (animate) { showIndex(i); return true; }
     finishAnim();
     setToPage(i); renderStatic(); report();
@@ -191,9 +202,9 @@
   function endTurn(commit) {
     const st = turnState; if (!st) return;
     turnState = null;
-    if (commit) L = st.newL;
+    if (commit) { L = st.newL; if (!st.auto) keepAnchor = null; }
     renderStatic();
-    if (commit) report(true);
+    if (commit) report(!st.auto);
   }
 
   const ease = (x) => 1 - Math.pow(1 - x, 3);
@@ -222,16 +233,18 @@
     el.animate([{ transform: 'translateX(0)' }, { transform: `translateX(${-dirn * 10}px)` }, { transform: 'translateX(0)' }], { duration: 260, easing: 'ease-out' });
   }
 
-  function turnAnimated(dirn) {
-    if (turn === 'curl') { flipTurn(dirn); return; }
+  /** byUser false: a turn made to reach a place the reader asked for (contents, a reference), not a turn of the page by hand */
+  function turnAnimated(dirn, byUser = true) {
+    if (turn === 'curl') { pfAuto = !byUser; flipTurn(dirn); return; }
     const st = beginTurn(dirn); if (!st) return;
+    st.auto = !byUser;
     animateTo(1, 380, true);
   }
 
   // ---------- the page curl (StPageFlip) ----------
   // StPageFlip draws the bending page and its shadows; this component decides when a turn starts and where the finger is,
   // so taps on verses and notes, the edges of loaded text and fast turns all behave the same in every turning mode.
-  let pfQuiet = false; let pf = null; let pfBook = null; let pfShift = 0; let pfNodes = []; let pfFor = null; let pfBusy = false; let pendingBuild = false;
+  let keepAnchor = null; let pfAuto = false; let pfQuiet = false; let pf = null; let pfBook = null; let pfShift = 0; let pfNodes = []; let pfFor = null; let pfBusy = false; let pendingBuild = false;
   const pfi = (i) => i + pfShift; // page index -> StPageFlip index
   function destroyFlip() { if (pf) { try { pf.destroy(); } catch {} } pf = null; pfBook = null; pfNodes = []; pfFor = null; pfBusy = false; }
   function fillAround(j) {
@@ -265,14 +278,18 @@
       useMouseEvents: false, showPageCorners: false, disableFlipByClick: false, mobileScrollSupport: false,
     });
     pf.loadFromHTML(pfNodes);
+    // the window changing size (zoom too) is handled here: a new layout that keeps the reader's place.
+    // StPageFlip's own resize handling would show another page first, so it is switched off.
+    try { const ui = pf.getUI(); if (ui?.onResize) window.removeEventListener('resize', ui.onResize, false); } catch {}
     pfFor = { pages, w: size.w, h: size.h, two, shift: pfShift };
     pf.on('flip', (e) => {
       const j = +e.data;
       if (pfQuiet) { fillAround(j); return; } // a jump made here, not a turn by the reader
       L = j - pfShift; if (!two) L = Math.max(0, L);
       fillAround(j);
-      pinned = null;
-      report(true);
+      const auto = pfAuto; pfAuto = false;
+      if (!auto) { pinned = null; keepAnchor = null; }
+      report(!auto);
     });
     pf.on('changeState', (e) => {
       pfBusy = e.data !== 'read';
@@ -363,8 +380,8 @@
     if (visible().includes(i)) return;
     const step = two ? 2 : 1;
     const nl = two ? (isLeft(i) ? i : i - 1) : i;
-    if (nl === L + step) { turnAnimated(1); return; }
-    if (nl === L - step) { turnAnimated(-1); return; }
+    if (nl === L + step) { turnAnimated(1, false); return; }
+    if (nl === L - step) { turnAnimated(-1, false); return; }
     finishAnim(); L = nl; renderStatic(); report();
   }
   /** Bring a verse into view (used while reading aloud). */
@@ -556,7 +573,7 @@
   // ---------- rebuilds ----------
   let lastKey = '';
   $effect(() => {
-    const k = `${chapters.map((c) => `${c.bookId}.${c.chapter}.${c.verses.length}.${c.verses[0]?.text?.length}.${c.blocks?.length ?? 'v'}`).join(',')}|${fontSize}|${serif}|${layout}|${fill}|${turn}|${numbers}`;
+    const k = `${chapters.map((c) => `${c.bookId}.${c.chapter}.${c.verses.length}.${c.verses[0]?.text?.length}.${c.blocks?.length ?? 'v'}`).join(',')}|${fontSize}|${serif}|${layout}|${fill}|${turn}|${numbers}|${titlePage ? 1 : 0}|${bookTitle}`;
     if (host && k !== lastKey) { lastKey = k; untrack(() => { if (pfBusy || down?.drag) { pendingBuild = true; return; } finishAnim(); build(); }); }
   });
   $effect(() => {
@@ -619,6 +636,16 @@
   :global(.bk-page .v[data-mark='green']) { background: rgba(190, 224, 190, .8); }
   :global(.bk-page .v[data-mark='blue']) { background: rgba(190, 210, 236, .8); }
   :global(.bk-page .v.sel), :global(.bk-page .v.play) { background: var(--hl); box-shadow: 0 0 0 2px var(--hl); }
+  :global(.bk-rh) { position: absolute; top: 16px; text-align: center; font: 600 10.5px var(--sans); letter-spacing: .14em; text-transform: uppercase; color: var(--muted2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
+  :global(.bk-kick) { text-align: center; font-family: var(--sans); font-weight: 600; letter-spacing: .18em; text-transform: uppercase; color: var(--accent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  :global(.bk-open) { text-align: center; font-weight: 500; position: relative; }
+  :global(.bk-rule) { display: block; width: 44px; height: 1px; background: var(--accent); opacity: .6; margin-left: auto; margin-right: auto; }
+  :global(.bk-cap) { position: absolute; top: 2px; font-weight: 500; color: var(--accent); font-family: inherit; }
+  :global(.bk-tp) { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; text-align: center; }
+  :global(.bk-tp img) { box-shadow: 0 8px 24px rgba(0,0,0,.25); border-radius: 2px; margin-bottom: 10px; }
+  :global(.bk-tp .t) { font-weight: 500; line-height: 1.15; }
+  :global(.bk-tp .a) { font-family: var(--sans); letter-spacing: .14em; text-transform: uppercase; color: var(--muted2); }
+  :global(.bk-orn) { font-size: 40px; color: var(--accent); opacity: .7; }
   :global(.bk-num) { position: absolute; bottom: 14px; left: 0; right: 0; text-align: center; font: 12px var(--sans); color: var(--muted2); }
   :global(.bk-flow) { overflow-y: auto; border-radius: 6px; background: var(--page); touch-action: pan-y; filter: drop-shadow(0 18px 28px rgba(0,0,0,.38)); }
   :global(.bk-page.scrollpage) { position: relative; overflow: visible; }

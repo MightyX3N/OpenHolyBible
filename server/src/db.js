@@ -251,6 +251,8 @@ const MIGRATIONS = [
      book_id TEXT NOT NULL, chapter INTEGER NOT NULL, verse INTEGER NOT NULL, at INTEGER NOT NULL,
      PRIMARY KEY (user_id, translation_id, book_id, chapter, verse)) WITHOUT ROWID;
    ALTER TABLE user_settings ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0;`,
+  // AI explanations are kept: the same question about the same verses in the same language is answered from here
+  `CREATE TABLE ai_answers (key TEXT PRIMARY KEY, body TEXT NOT NULL, at INTEGER NOT NULL);`,
 ];
 
 db.exec('CREATE TABLE IF NOT EXISTS _migrations (n INTEGER PRIMARY KEY)');

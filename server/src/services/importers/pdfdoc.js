@@ -32,6 +32,13 @@ export async function readLayout(doc, onPage = () => {}) {
       if (ln) { ln.items.push(it); if (it.size > ln.size) { ln.size = it.size; ln.y = it.y; } ln.x2 = Math.max(ln.x2, it.x + it.w); }
       else lines.push({ y: it.y, x: it.x, x2: it.x + it.w, size: it.size, items: [it] });
     }
+    // a note number set higher than its line can end up as a line of its own: it belongs to the line just below it
+    for (let i = 0; i < lines.length; i++) {
+      const l = lines[i];
+      if (!l.items.every((it) => /^\s*[\d*†‡§]{0,3}\s*$/.test(it.s)) || !l.items.some((it) => /[\d*†‡§]/.test(it.s))) continue;
+      const below = lines.find((m) => m !== l && m.y < l.y && l.y - m.y < m.size * 0.9 && m.size > l.size * 1.2 && l.x >= m.x - 2 && l.x <= m.x2 + 2);
+      if (below) { below.items.push(...l.items); lines.splice(i, 1); i--; }
+    }
     for (const l of lines) {
       l.items.sort((a, b) => a.x - b.x);
       const main = Math.max(...l.items.map((i) => i.size));
@@ -44,7 +51,9 @@ export async function readLayout(doc, onPage = () => {}) {
         const isSup = it.size < main * 0.8 && it.y > l.y + main * 0.2 && /^\s*[\d*†‡§]{1,3}\s*$/.test(it.s);
         // a space when there is a visible gap; letters of one word are often separate pieces
         const gap = prev ? it.x - (prev.x + prev.w) : 0;
-        const needSpace = prev && !/\s$/.test(text) && !/^\s/.test(it.s) && gap > Math.min(it.size, prev.size) * 0.15;
+        // small capitals are set with extra space between letters, so a word needs a wider gap there
+        const tracked = SMALLCAPS.test(it.font) && SMALLCAPS.test(prev?.font || '');
+        const needSpace = prev && !/\s$/.test(text) && !/^\s/.test(it.s) && gap > Math.min(it.size, prev.size) * (tracked ? 0.3 : 0.15);
         if (needSpace) { text += ' '; l.runs.push({ t: ' ', f: null }); }
         if (isSup) { l.sup.push({ at: text.length, mark: it.s.trim() }); prev = it; continue; }
         const f = ITALIC.test(it.font) ? (BOLD.test(it.font) ? 'bi' : 'i') : BOLD.test(it.font) ? 'b' : SMALLCAPS.test(it.font) && /\p{Ll}/u.test(it.s) ? 'sc' : null;
@@ -85,7 +94,8 @@ const norm = (s) => s.toLowerCase().replace(/[^\p{L}]/gu, '');
 const MINOR = new Set(['a', 'an', 'and', 'as', 'at', 'but', 'by', 'for', 'in', 'nor', 'of', 'on', 'or', 'so', 'the', 'to', 'up', 'yet', 'with', 'from', 'into']);
 function titleCase(s) {
   if (/\p{Lu}/u.test(s)) return s;
-  return s.split(' ').map((w, i) => (i === 0 || !MINOR.has(w) ? w.charAt(0).toUpperCase() + w.slice(1) : w)).join(' ');
+  // the first letter of each word, also after an opening quote or bracket ("‘cardinal virtues’")
+  return s.split(' ').map((w, i) => (i === 0 || !MINOR.has(w) ? w.replace(/\p{L}/u, (c) => c.toUpperCase()) : w)).join(' ');
 }
 
 /**
@@ -99,15 +109,37 @@ export function buildBook(pages, outline = []) {
   const body = [...charsBy.entries()].sort((a, b) => b[1] - a[1])[0][0];
   const lineGap = mode(pages.flatMap((p) => p.lines.slice(1).map((l, i) => Math.round((p.lines[i].y - l.y) * 2) / 2)).filter((g) => g > body * 0.8 && g < body * 2.5)) || body * 1.3;
 
-  // running headers and footers: short lines at the very top or bottom that repeat on many pages, or are page numbers
+  // words split by the typesetter's letter spacing in small capitals ("par ts", "vir tues"): joined again when the whole
+  // word is used in the book's own text and the loose piece is not
+  const vocab = new Set();
+  for (const l of all) if (Math.abs(l.size - body) < 0.6) for (const w of l.text.toLowerCase().match(/\p{L}+/gu) || []) vocab.add(w);
+  const rejoin = (t) => t.split(' ').reduce((out, w) => {
+    const prev = out[out.length - 1]; const bare = (x) => x.toLowerCase().replace(/[^\p{L}]/gu, '');
+    if (prev && bare(w) && !vocab.has(bare(w)) && vocab.has(bare(prev) + bare(w))) out[out.length - 1] = prev + w; else out.push(w);
+    return out;
+  }, []).join(' ');
+  for (const l of all) if (l.runs?.some((r) => r.f === 'sc') || l.size > body * 1.1) { l.text = rejoin(l.text); }
+
+  // running headers and footers: lines at the very top or bottom of a page, printed at the same place and size on many pages
+  // (the book's title, the chapter's title, the page number), or the same short text on many pages
+  const edge = (p, l) => l.y > p.h * 0.86 || l.y < p.h * 0.14;
   const edgeKey = (l) => norm(l.text).replace(/\d+/g, '');
-  const counts = new Map();
-  for (const p of pages) for (const l of p.lines) if (l.y > p.h * 0.88 || l.y < p.h * 0.12) { const k = edgeKey(l); if (k) counts.set(k, (counts.get(k) || 0) + 1); }
+  const counts = new Map(); const spots = new Map();
+  const spotKey = (l) => `${Math.round(l.y / 2)}|${Math.round(l.size * 2)}`;
+  for (const p of pages) {
+    const seen = new Set();
+    for (const l of p.lines) {
+      if (!edge(p, l)) continue;
+      const k = edgeKey(l); if (k) counts.set(k, (counts.get(k) || 0) + 1);
+      const sk = spotKey(l); if (!seen.has(sk)) { seen.add(sk); spots.set(sk, (spots.get(sk) || 0) + 1); }
+    }
+  }
+  const many = Math.max(3, pages.length * 0.15);
   for (const p of pages) {
     p.lines = p.lines.filter((l) => {
-      const edge = l.y > p.h * 0.88 || l.y < p.h * 0.12;
-      if (!edge) return true;
-      if (/^[\divxlc\s.\-–—]+$/i.test(l.text) && l.text.length <= 8) return false; // page number
+      if (!edge(p, l)) return true;
+      if (/^[\divxlc\s.\-–—]+$/i.test(l.text) && l.text.length <= 12) return false; // a page number ("2 1", "xii")
+      if (l.text.length < 90 && Math.abs(l.size - body) > 0.3 && (spots.get(spotKey(l)) || 0) >= many) return false;
       const k = edgeKey(l);
       return !(k && counts.get(k) >= Math.max(3, pages.length * 0.05) && l.text.length < 90);
     });
@@ -140,16 +172,30 @@ export function buildBook(pages, outline = []) {
     }
     return out;
   };
-  const ols = outline.filter((o) => o.page >= 1 && o.page <= pages.length);
+  // the PDF's own title page, contents and publisher pages are not part of the reading: the reader makes its own.
+  // Their children move up one level ("Contents" often holds every chapter in its bookmarks).
+  const SKIP = /^(title( page)?|half[- ]title|contents|table of contents|cover|copyright( page| notice)?|credits|about the publisher|(other )?books by .*|also by .*|also available.*|indhold(sfortegnelse)?|titelblad|omslag|kolofon|inhalt|inhaltsverzeichnis)$/i;
+  const ols = [];
+  { const drop = []; // levels of dropped entries still open
+    for (const o of outline.filter((x) => x.page >= 1 && x.page <= pages.length)) {
+      while (drop.length && o.level <= drop[drop.length - 1]) drop.pop();
+      if (SKIP.test(o.title.trim())) { drop.push(o.level); continue; }
+      ols.push({ ...o, level: Math.max(1, o.level - drop.length) });
+    } }
+  // pages that belong to a left-out entry are not read at all
+  const skipPages = new Set();
+  { const all = outline.filter((x) => x.page >= 1 && x.page <= pages.length).sort((a, b) => a.page - b.page);
+    all.forEach((o, i) => { if (!SKIP.test(o.title.trim())) return; const next = all.slice(i + 1).find((x) => x.page > o.page); const end = next ? next.page - 1 : pages.length; for (let pn = o.page; pn <= end; pn++) if (!all.some((x) => x.page === pn && !SKIP.test(x.title.trim()))) skipPages.add(pn); }); }
   if (ols.length >= 2) {
     for (const o of ols) {
       const p = pages[o.page - 1];
       const hs = headingLines(p).map((i) => p.lines[i]).filter((l) => !/^[\divxlc]{1,4}$/i.test(l.text) && norm(l.text) !== norm(o.title));
       // the outline often says "Chapter One" while the page has the real title
       const pageTitle = hs.map((l) => l.text).join(' ').replace(/\s+/g, ' ').trim();
-      let title = o.title;
-      if (pageTitle && norm(pageTitle) !== norm(o.title) && pageTitle.length <= 120) title = /^(chapter|book|part|kapitel|del|bog)\b/i.test(o.title) ? `${o.title}: ${titleCase(pageTitle)}` : o.title;
-      starts.push({ page: o.page, line: 0, title, level: o.level });
+      let title = o.title; let kicker = null;
+      // "Chapter One" in the bookmarks and the real title on the page: the contents get both, the page shows "Chapter One" over the title
+      if (pageTitle && norm(pageTitle) !== norm(o.title) && pageTitle.length <= 120 && /^(chapter|book|part|kapitel|del|bog)\b/i.test(o.title)) { kicker = o.title; title = `${o.title}: ${titleCase(pageTitle)}`; }
+      starts.push({ page: o.page, line: 0, title, level: o.level, kicker });
     }
   } else {
     // no bookmarks: a page that begins with big text begins a chapter
@@ -166,15 +212,16 @@ export function buildBook(pages, outline = []) {
   // several bookmarks on one page: keep the last (they point at the same text)
   const uniq = [];
   for (const s of starts) { if (uniq.length && uniq[uniq.length - 1].page === s.page) uniq[uniq.length - 1] = { ...s, level: Math.min(s.level, uniq[uniq.length - 1].level) }; else uniq.push(s); }
-  if (uniq[0]?.page > 1) uniq.unshift({ page: 1, line: 0, title: null, level: 1 });
+  if (uniq[0]?.page > 1 && ![...Array(uniq[0].page - 1).keys()].every((i) => skipPages.has(i + 1))) uniq.unshift({ page: 1, line: 0, title: null, level: 1 });
 
   // ---- chapters ----
   const chapters = [];
   uniq.forEach((s, si) => {
     const end = si + 1 < uniq.length ? uniq[si + 1].page - 1 : pages.length;
-    const blocks = []; const notes = {}; let nn = 0; let cur = null; let para = 0;
+    const blocks = []; const notes = {}; const pend = {}; let nn = 0; let cur = null; let para = 0;
     let prevLine = null; let prevPage = null;
     for (let pn = s.page; pn <= end; pn++) {
+      if (skipPages.has(pn)) continue;
       const p = pages[pn - 1];
       // margins differ between left and right hand pages
       const bl = p.lines.filter((l) => Math.abs(l.size - body) < 0.6);
@@ -184,7 +231,8 @@ export function buildBook(pages, outline = []) {
       p.lines.forEach((l, li) => {
         if (heads.has(li)) {
           const t = titleCase(l.text);
-          if (/^[\divxlc]{1,4}$/i.test(l.text)) { blocks.push({ t: 'h', l: 3, c: [l.text] }); cur = null; return; }
+          // the chapter's number over its title: kept as the small line over the title, not as text
+          if (/^[\divxlc]{1,4}$/i.test(l.text)) { if (!s.kicker) s.kicker = l.text; cur = null; return; }
           const last = blocks[blocks.length - 1];
           if (last?.t === 'h' && last.l <= 2 && prevLine && heads.has(li - 1)) last.c[0] += ` ${t}`; // a title over two lines
           else blocks.push({ t: 'h', l: s.level >= 2 ? 2 : 1, c: [t] });
@@ -213,7 +261,16 @@ export function buildBook(pages, outline = []) {
             push(cur, r.t.slice(0, cut), r.f);
             const text = p.notes[s0.mark];
             if (text) { const id = String(++nn); notes[id] = { m: s0.mark, c: [text] }; cur.c.push({ n: id }); }
+            else { const id = String(++nn); notes[id] = { m: s0.mark, c: [] }; cur.c.push({ n: id }); (pend[s0.mark] ||= []).push(id); } // an endnote, found further down
             r.t = r.t.slice(cut); at = s0.at;
+          }
+          // a note sign set in the text at full size ("view.*") with its note at the foot of the page
+          const sym = Object.keys(p.notes).find((k) => /^[*†‡§]$/.test(k) && r.t.includes(k));
+          if (sym && !p.notes[sym]._used) {
+            const cut = r.t.indexOf(sym); push(cur, r.t.slice(0, cut), r.f);
+            const id = String(++nn); notes[id] = { m: sym, c: [p.notes[sym]] }; cur.c.push({ n: id });
+            p.notes = { ...p.notes }; Object.defineProperty(p.notes, sym, { value: p.notes[sym], enumerable: false }); // used once
+            push(cur, r.t.slice(cut + 1), r.f); at += r.t.length; continue;
           }
           push(cur, r.t, r.f); at += r.t.length;
         }
@@ -223,6 +280,31 @@ export function buildBook(pages, outline = []) {
     // the chapter's title is its first heading
     let title = s.title;
     if (!title) title = blocks.find((b) => b.t === 'h' && b.l <= 2)?.c[0] || null;
+    // endnotes at the end of the chapter: a line with only the note's number, then its text
+    const plain = (b) => (b.c || []).map((r) => (typeof r === 'string' ? r : r.x || '')).join('').replace(/\s+/g, ' ').trim();
+    if (Object.keys(pend).length) {
+      let open = null; const drop = new Set();
+      blocks.forEach((b, i) => {
+        if (b.t !== 'p') { open = null; return; }
+        const t = plain(b); const m = t.match(/^([\d*†‡§]{1,3})(?:\s+(.*))?$/);
+        if (m && pend[m[1]]?.length) { open = pend[m[1]].shift(); drop.add(i); if (m[2]) notes[open].c.push(m[2]); return; }
+        if (open && (notes[open].c.join(' ').length < 400)) { notes[open].c.push(t); drop.add(i); return; }
+        open = null;
+      });
+      for (const i of [...drop].sort((x, y) => y - x)) blocks.splice(i, 1);
+      for (const [id, n] of Object.entries(notes)) if (!n.c.length) { delete notes[id]; for (const b of blocks) if (b.c) b.c = b.c.filter((r) => r?.n !== id); }
+      for (const n of Object.values(notes)) n.c = [n.c.join(' ')];
+    }
+    // the small line over the chapter's first heading ("Chapter One", "4")
+    if (s.kicker) {
+      const hi = blocks.findIndex((b) => b.t === 'h' && b.l <= 2);
+      if (hi >= 0 && hi <= 1) {
+        // "Book One Right and Wrong …" on the page: the title without the words already in the small line
+        const h = blocks[hi]; const words = s.kicker.split(/\s+/).length; const ws = String(h.c[0]).split(/\s+/);
+        if (norm(ws.slice(0, words).join(' ')) === norm(s.kicker)) { const rest = ws.slice(words).join(' ').trim(); if (rest) h.c[0] = rest; else blocks.splice(hi, 1); }
+        blocks.splice(hi, 0, { t: 'h', l: 1, s: 'k', c: [s.kicker] });
+      }
+    }
     if (blocks.some((b) => b.t === 'p' || b.t === 'h')) chapters.push({ title, level: s.level, blocks: blocks.map(tidyBlock), notes });
   });
   chapters.forEach((c, i) => { c.number = i + 1; });

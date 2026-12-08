@@ -8,7 +8,7 @@
    * ai: a $state object owned by the reader page ({result, error, busy, about, askedKey, seq}), so the answer stays
    * when pages turn or the panel is shown in another place. It only changes when a new verse is tapped or a new question is asked.
    */
-  let { tr, book, bookName, chapter, chapterTitle = null, from, to, pageFrom, pageTo, selKey = null, ai, mode = 'aside', tab = $bindable('explain'), onClose, onJump, onRewrite, rewriteOn = false } = $props();
+  let { tr, book, bookName, chapter, chapterTitle = null, from, to, pageFrom, pageTo, selKey = null, ai, mode = 'aside', tab = $bindable('explain'), onClose, onJump, onRewrite, rewriteOn = false, askNow = 0 } = $props();
 
   let question = $state('');
   const kids = $derived(session.user?.effective?.aiStyle === 'kids');
@@ -28,10 +28,9 @@
       ai.result = r; ai.about = q ? `${about} · “${q}”` : about; question = '';
     } catch (e) { if (my === ai.seq) ai.error = e.message; } finally { if (my === ai.seq) ai.busy = false; }
   }
-  // Ask automatically only when the reader taps a new verse (saves AI quota on page turns).
-  $effect(() => {
-    if (selKey && selKey !== ai.askedKey && tab !== 'rewrite') { ai.askedKey = selKey; ask(); }
-  });
+  // The AI only runs when the reader asks: "Explain" on a verse, the button here or a question. Answers asked before are saved.
+  let lastAsk = 0;
+  $effect(() => { if (askNow && askNow !== lastAsk) { lastAsk = askNow; ai.askedKey = selKey; ask(); } });
 
   // ---- rewrite ----
   const LANGS = ['en', 'da', 'de', 'nl', 'sv', 'nb', 'fi', 'fr', 'es', 'pt', 'it', 'pl', 'uk', 'ru', 'ar', 'fa', 'hi', 'zh', 'ja', 'ko', 'sw', 'tl'];
@@ -69,7 +68,7 @@
       {#if busy}<p class="row note" role="status"><span class="spin"><Icon name="spinner" size={18} color="var(--accent)" stroke={2.2} /></span>{t('Thinking…')}</p>{/if}
       {#if error}<p class="error" role="alert">{error}</p>{/if}
       {#if result && !busy}
-        {#if ai.about}<p class="about">{t('About {ref}', { ref: ai.about })}</p>{/if}
+        {#if ai.about}<p class="about">{t('About {ref}', { ref: ai.about })}{#if result.saved}&nbsp;· {t('saved answer')}{/if}</p>{/if}
         {#if result.contextFrom}<p class="note">{t('This translation comes from an API service, so the AI read the same verses in {tr}.', { tr: result.contextFrom })}</p>{/if}
         {#if tab === 'explain'}
           <p class="text">{result.explanation}</p>
@@ -87,7 +86,10 @@
           <ul class="refs big">{#each result.references as r}<li><a href="#ref" onclick={(e) => { e.preventDefault(); onJump?.(r); }}>{r.ref}</a><q>{r.text}</q>{#if r.note}<span>{t('Why it relates (AI):')} {r.note}</span>{/if}</li>{/each}</ul>
         {/if}
       {/if}
-      {#if !result && !busy && !error}<p class="note">{t('Tap a verse to ask about it, or ask about this page below.')}</p>{/if}
+      {#if !busy && (!result || (selKey && ai.askedKey !== selKey))}
+        <button type="button" class="btn2 exp" onclick={() => { ai.askedKey = selKey; ask(); }}><Icon name="spark" size={18} />{t('Explain {ref}', { ref: where })}</button>
+        {#if !result && !error}<p class="note">{t('Tap a verse to choose it, or ask about this page below. The AI only runs when you ask.')}</p>{/if}
+      {/if}
     {:else}
       {#if !tr?.rules?.aiRewrite}
         <p class="warnbox">{tr?.source === 'apibible' ? t('Translate and simplify are off for API translations.') : t("This translation's licence does not allow changes, so the AI cannot rewrite it.")}</p>
@@ -125,6 +127,7 @@
   .ai.aside { padding: 18px 22px; border-left: 1px solid var(--line2); height: 100%; }
   .ai.sheet { padding: 10px 18px 18px; border-radius: 18px 18px 0 0; box-shadow: 0 -10px 30px rgba(0,0,0,.3); max-height: 70dvh; }
   .ai.float { padding: 16px 20px; border-radius: 14px; box-shadow: 0 16px 40px rgba(0,0,0,.35); height: 100%; }
+  .exp { align-self: flex-start; display: inline-flex; gap: 8px; align-items: center; }
   .grab { align-self: center; width: 44px; height: 5px; border-radius: 99px; background: var(--line); }
   h2 { margin: 0; font-size: 17px; font-weight: 600; white-space: nowrap; }
   .where { margin-left: auto; font-size: 12px; color: var(--muted2); text-align: right; }

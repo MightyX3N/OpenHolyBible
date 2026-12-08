@@ -141,18 +141,69 @@ export function saveBooks(translationId, books) {
   addBookNames(books.filter((b) => b.id.length === 3).map((b) => ({ book_id: b.id, name: b.name })));
 }
 
+// ---------- paragraphs for Bibles that have none ----------
+// A Bible read from a PDF or a plain text file has only verses: one long block per chapter, or one block per verse.
+// Where its paragraphs and poetry lines begin is taken from a Bible on this server that has them (the Berean Standard
+// Bible or the World English Bible when present). Only the places are used, never any of that Bible's words.
+let refCache = { at: 0, id: undefined };
+function referenceBible(exclude) {
+  if (Date.now() - refCache.at > 60000) {
+    const rows = db.prepare(`SELECT t.id FROM translations t WHERE t.status = 'ready' AND (t.kind IS NULL OR t.kind = 'bible')
+      AND EXISTS (SELECT 1 FROM chapter_docs d WHERE d.translation_id = t.id AND d.book_id = 'PSA' AND d.chapter = 23 AND d.blocks LIKE '%"s":"q%')`).all().map((r) => r.id);
+    const rank = (id) => (/BSB/i.test(id) ? 0 : /WEB/i.test(id) ? 1 : 2);
+    refCache = { at: Date.now(), ids: rows.sort((x, y) => rank(x) - rank(y)) };
+  }
+  return (refCache.ids || []).find((id) => id !== exclude) || null;
+}
+const isPlain = (blocks) => blocks.every((b) => b.t === 'p' && !b.s && typeof b.c?.[0] === 'object' && b.c[0]?.v != null)
+  && (blocks.length <= 1 || blocks.every((b) => b.c.filter((r) => r?.v != null).length === 1));
+function restructure(translationId, bookId, chapter, blocks) {
+  if (!blocks.length || !isPlain(blocks)) return blocks;
+  const ref = referenceBible(translationId); if (!ref) return blocks;
+  const row = db.prepare('SELECT blocks FROM chapter_docs WHERE translation_id = ? AND book_id = ? AND chapter = ?').get(ref, bookId, chapter);
+  if (!row) return blocks;
+  const starts = new Set(); const poetry = new Map();
+  let lastV = null;
+  for (const b of JSON.parse(row.blocks)) {
+    if (b.t !== 'p') continue;
+    if (typeof b.c?.[0] === 'object' && b.c[0]?.v != null) starts.add(+b.c[0].v);
+    // a poetry line that goes on with the verse before it makes that verse poetry too
+    if (/^q\d/.test(b.s || '') && lastV != null && !(typeof b.c?.[0] === 'object' && b.c[0]?.v != null) && !poetry.has(lastV)) poetry.set(lastV, b.s);
+    for (const r of b.c || []) if (r?.v != null) { lastV = +r.v; if (/^q\d/.test(b.s || '') && !poetry.has(lastV)) poetry.set(lastV, b.s); }
+  }
+  // the verses in order, each with its text
+  const verses = [];
+  for (const b of blocks) { let cur = null; for (const r of b.c) { if (r?.v != null) { cur = { v: +r.v, c: [] }; verses.push(cur); } else if (cur) cur.c.push(r); } }
+  // straight quotes from a plain text layer become typographic ones, counted through the chapter
+  let open = false;
+  const curly = (t) => t.replace(/"/g, (m, i, str) => { const before = str[i - 1]; const o = !before || /[\s(\[—–-]/.test(before) ? true : /\p{L}|[.,!?;:]/u.test(before) ? false : !open; open = o; return o ? '“' : '”'; })
+    .replace(/(^|[\s(\[“—–-])'(?=\p{L})/gu, '$1‘').replace(/'/g, '’')
+    .replace(/(\p{L}[”’]?)-\s+(?=[\p{L}‘“])/gu, '$1—'); // "him- those": a dash typed as a hyphen
+  for (const v of verses) v.c = v.c.map((r) => (typeof r === 'string' ? curly(r) : r?.x ? { ...r, x: curly(r.x) } : r));
+  const out = []; let p = null;
+  for (const v of verses) {
+    const q = poetry.get(v.v);
+    if (q) { p = { t: 'p', s: q, c: [{ v: v.v }, ...trimRuns(v.c)] }; out.push(p); p = null; continue; }
+    if (!p || starts.has(v.v)) { p = { t: 'p', c: [] }; out.push(p); }
+    if (p.c.length) p.c.push(' ');
+    p.c.push({ v: v.v }, ...trimRuns(v.c));
+  }
+  return out;
+}
+function trimRuns(c) { const out = c.filter((r) => r !== ' '); if (typeof out[0] === 'string') out[0] = out[0].replace(/^\s+/, ''); const l = out.length - 1; if (typeof out[l] === 'string') out[l] = out[l].replace(/\s+$/, ''); return out; }
+
 /** Rich chapters of a book: [{chapter, title, level, blocks, notes}] (made from the verses when an older import has no rich text). */
 export function chapterDocs(translationId, bookId, chapter = null) {
   const rows = chapter == null
     ? db.prepare('SELECT chapter, title, level, blocks, notes FROM chapter_docs WHERE translation_id = ? AND book_id = ? ORDER BY chapter').all(translationId, bookId)
     : db.prepare('SELECT chapter, title, level, blocks, notes FROM chapter_docs WHERE translation_id = ? AND book_id = ? AND chapter = ?').all(translationId, bookId, chapter);
-  if (rows.length) return rows.map((r) => ({ chapter: r.chapter, title: r.title, level: r.level, blocks: JSON.parse(r.blocks), notes: r.notes ? JSON.parse(r.notes) : {} }));
+  if (rows.length) return rows.map((r) => ({ chapter: r.chapter, title: r.title, level: r.level, blocks: bookId.length === 3 ? restructure(translationId, bookId, r.chapter, JSON.parse(r.blocks)) : JSON.parse(r.blocks), notes: r.notes ? JSON.parse(r.notes) : {} }));
   const vs = chapter == null
     ? db.prepare('SELECT chapter, verse, text, heading, para FROM verses WHERE translation_id = ? AND book_id = ? ORDER BY chapter, verse').all(translationId, bookId)
     : db.prepare('SELECT chapter, verse, text, heading, para FROM verses WHERE translation_id = ? AND book_id = ? AND chapter = ? ORDER BY verse').all(translationId, bookId, chapter);
   const by = new Map();
   for (const v of vs) { if (!by.has(v.chapter)) by.set(v.chapter, []); by.get(v.chapter).push(v); }
-  return [...by.entries()].map(([ch, list]) => ({ chapter: ch, title: null, level: 0, blocks: fromVerses(list), notes: {} }));
+  return [...by.entries()].map(([ch, list]) => ({ chapter: ch, title: null, level: 0, blocks: restructure(translationId, bookId, ch, fromVerses(list)), notes: {} }));
 }
 
 export function loadBookNamesIntoParser() {

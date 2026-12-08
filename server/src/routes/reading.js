@@ -223,10 +223,20 @@ export default async function reading(app) {
     const t = readable(req, reply, translationId); if (!t) return;
     try {
       const us = JSON.parse(db.prepare('SELECT json FROM user_settings WHERE user_id = ?').get(req.user.id)?.json || '{}');
-      const out = await explain({ t, bookId: book, chapter: +ch, from: +from || 1, to: +to || +from || 1, question: question ? String(question).slice(0, 500) : '',
-        style: eff.aiStyle === 'kids' ? 'kids' : us.aiLength === 'long' ? 'long' : 'normal', answerLanguage: us.aiLanguage || req.user.language || 'en' });
+      const q = question ? String(question).slice(0, 500).trim() : '';
+      const args = { t, bookId: book, chapter: +ch, from: +from || 1, to: +to || +from || 1, question: q,
+        style: eff.aiStyle === 'kids' ? 'kids' : us.aiLength === 'long' ? 'long' : 'normal', answerLanguage: us.aiLanguage || req.user.language || 'en' };
+      // asked before (by anyone here, the same way): the saved answer, free
+      const key = JSON.stringify([t.id, t.content_version || 0, args.bookId, args.chapter, args.from, args.to, q.toLowerCase().replace(/\s+/g, ' '), args.style, args.answerLanguage]);
+      const saved = db.prepare('SELECT body FROM ai_answers WHERE key = ?').get(key);
+      let out;
+      if (saved) out = { ...JSON.parse(saved.body), saved: true };
+      else {
+        out = await explain(args);
+        db.prepare('INSERT OR REPLACE INTO ai_answers (key, body, at) VALUES (?, ?, ?)').run(key, JSON.stringify(out), now());
+        addUsage(req.user.id, 'ai_questions', 1);
+      }
       if (us.goodToKnow === false) out.goodToKnow = '';
-      addUsage(req.user.id, 'ai_questions', 1);
       return out;
     } catch (e) { return reply.code(502).send({ error: e.message }); }
   });
