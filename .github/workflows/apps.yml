@@ -1,7 +1,7 @@
 # Builds the standalone apps and publishes them as a GitHub release: when apps/VERSION changes on main
 # (the release and its v-tag are made here), when a version tag (v1.2.3) is pushed, or by hand.
-# Android APKs are signed with the key in the repository secrets:
-#   ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD
+# Android APKs are signed with the keystore in the repository secrets ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD
+# (the key's name is read from the keystore; the key uses the keystore's password).
 name: Apps
 
 on:
@@ -96,16 +96,17 @@ jobs:
       - name: Signing key
         env:
           KS: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          PW: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
-          if [ -z "$KS" ]; then echo "::error::The Android signing key is missing: add the ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD secrets."; exit 1; fi
+          if [ -z "$KS" ] || [ -z "$PW" ]; then echo "::error::Add the ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD secrets to sign the Android app."; exit 1; fi
           echo "$KS" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          ALIAS=$(keytool -list -keystore "$RUNNER_TEMP/release.keystore" -storepass "$PW" 2>/dev/null | grep -m1 PrivateKeyEntry | cut -d, -f1)
           echo "OHB_KEYSTORE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+          echo "OHB_KEY_ALIAS=$ALIAS" >> "$GITHUB_ENV"
       - name: Build signed APKs
         working-directory: apps/android/android
         env:
           OHB_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          OHB_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          OHB_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           ./gradlew assembleRelease --no-daemon
           mkdir -p ../../../out

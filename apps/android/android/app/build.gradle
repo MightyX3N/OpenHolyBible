@@ -24,7 +24,7 @@ android {
                 storeFile file(System.getenv('OHB_KEYSTORE'))
                 storePassword System.getenv('OHB_KEYSTORE_PASSWORD')
                 keyAlias System.getenv('OHB_KEY_ALIAS')
-                keyPassword System.getenv('OHB_KEY_PASSWORD')
+                keyPassword System.getenv('OHB_KEYSTORE_PASSWORD')
             }
         }
     }

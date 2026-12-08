@@ -65,7 +65,7 @@ Download them from the [releases](https://github.com/MightyX3N/OpenHolyBible/rel
 
 The apps run the OpenHolyBible server inside themselves, only for that device (Node.js for Mobile Apps on Android, Electron on the desktop). On first start, choose **On this device only** or **Connect to a server**; you can connect later from Settings. When connecting, each profile on the device can be added to your server account, linked to a profile there, or kept on the device.
 
-Building them: `apps/desktop` (`node stage.js && npx electron-builder`) and `apps/android` (`node stage.js && npx cap sync android`, then Gradle). Release builds run on GitHub Actions when `apps/VERSION` changes on main (or a `v*` tag is pushed); Android signing needs the `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD` repository secrets.
+Building them: `apps/desktop` (`node stage.js && npx electron-builder`) and `apps/android` (`node stage.js && npx cap sync android`, then Gradle). Release builds run on GitHub Actions when `apps/VERSION` changes on main (or a `v*` tag is pushed); Android signing needs two repository secrets: `ANDROID_KEYSTORE_BASE64` and `ANDROID_KEYSTORE_PASSWORD`.
 
 ## Licences
 
