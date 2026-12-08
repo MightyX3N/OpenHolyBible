@@ -160,11 +160,30 @@
       }
     } catch {} finally { needBusy = false; }
   }
-  /** keep at most 3 Bible books (or 8 API chapters) loaded, dropping the far side */
+  /**
+   * keep at most 3 Bible books (or 10 API chapters) loaded, dropping the far side, but never the book (or chapters) being read
+   * or the ones right next to it: around short books (2 John, 3 John, Jude) the reader needs both neighbours at once, and dropping
+   * one only to load it again straight away made the pages jump back and forth
+   */
   function trim(list, side) {
-    if (isApi()) { while (list.length > 8) list = side === 'start' ? list.slice(1) : list.slice(0, -1); return list; }
+    const here = pos?.bookId;
+    if (isApi()) {
+      const hereKey = `${pos?.bookId}.${pos?.chapter}`;
+      while (list.length > 10) {
+        const at = list.findIndex((c) => `${c.bookId}.${c.chapter}` === hereKey);
+        if (at >= 0 && (side === 'start' ? at <= 2 : list.length - 1 - at <= 2)) break;
+        list = side === 'start' ? list.slice(1) : list.slice(0, -1);
+      }
+      return list;
+    }
     const ids = [...new Set(list.map((c) => c.bookId))];
-    while (ids.length > 3) { const drop = side === 'start' ? ids.shift() : ids.pop(); list = list.filter((c) => c.bookId !== drop); }
+    while (ids.length > 3) {
+      const i = side === 'start' ? 0 : ids.length - 1;
+      const at = ids.indexOf(here);
+      if (at >= 0 && Math.abs(i - at) <= 1) break;
+      const drop = side === 'start' ? ids.shift() : ids.pop();
+      list = list.filter((c) => c.bookId !== drop);
+    }
     return list;
   }
 
