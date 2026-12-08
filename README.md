@@ -2,7 +2,7 @@
 
 A self-hosted Bible reading app for your browser. Run it with Docker on your own server and read every openly licensed Bible translation, with a real page-turning book, an AI helper and read-aloud.
 
-- **Read like a book** — chapters run on from page to page like a printed Bible; turn pages with a 3D page curl by dragging (mouse or touch), clicking the page edge or the arrow keys, or choose slide / scroll. Full page mode on phones and tablets (only the page; controls and AI behind a handle).
+- **Read like a book** — chapters run on from page to page like a printed Bible; turn pages with a 3D page curl by dragging (mouse or touch), clicking the page edge or the arrow keys, or choose slide / scroll. On phones and tablets the page fills the screen and a tap brings the buttons back.
 - **Many translations** — every translation from the [Free Use Bible API](https://bible.helloao.org) whose licence is clear, downloaded to your server so reading works offline. Licensed translations (NIV, ESV, NLT …) through your own [API.Bible](https://scripture.api.bible) key.
 - **AI helper** — explains verses and pages, gives references that are checked against the stored text, “good to know” notes, and can simplify or translate a page (always marked, with a notice that it may not be 100% correct). Works with Ollama (local), any OpenAI-compatible API, or Anthropic.
 - **Library** — every Bible and book on bookshelves with their covers, search by title, author or language, and “Continue reading” where you left off in each.
