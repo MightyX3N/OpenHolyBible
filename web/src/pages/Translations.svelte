@@ -1,5 +1,6 @@
 <script>
   import { onMount, onDestroy } from 'svelte';
+  import { route } from '../lib/router.svelte.js';
   import Topbar from '../components/Topbar.svelte';
   import LicenseBadges from '../components/LicenseBadges.svelte';
   import Dialog from '../components/Dialog.svelte';
@@ -22,7 +23,9 @@
       if (admin && (src.available || showAdd) && !catalogue) catalogue = await get('/api/admin/catalogue');
     } catch (e) { error = e.message; }
   }
-  onMount(() => { load(); timer = setInterval(() => { if (list.some((x) => ['downloading', 'processing'].includes(x.status))) load(); }, 3000); });
+  // a new device (or none downloaded yet): open the list of Bibles to download right away
+  onMount(async () => { await load(); if (admin && (route.query.get('first') || !list.length)) { showAdd = true; if (!catalogue) catalogue = await get('/api/admin/catalogue'); } });
+  onMount(() => { timer = setInterval(() => { if (list.some((x) => ['downloading', 'processing'].includes(x.status))) load(); }, 3000); });
   onDestroy(() => clearInterval(timer));
 
   const languages = $derived([...new Map(list.map((x) => [x.language, langName(x.language, x.languageName)])).entries()].sort((a, b) => a[1].localeCompare(b[1])));
@@ -69,8 +72,8 @@
 <div class="app"><Topbar />
   <main class="page-main">
     <div class="row" style="align-items:flex-end;gap:14px">
-      <div style="flex:1 1 300px"><h1 class="title">{t('Translations')}</h1><p class="sub">{t('Everything you can read on this server, with its licence.')}</p></div>
-      {#if session.user?.effective?.features?.pdfUpload && !session.user?.isChild}<a class="btn2" href="/upload">{t('Upload a PDF')}</a>{/if}
+      <div style="flex:1 1 300px"><h1 class="title">{t('Translations')}</h1><p class="sub">{session.status?.app ? t('Everything you can read on this device, with its licence.') : t('Everything you can read on this server, with its licence.')}</p></div>
+      {#if session.user?.effective?.features?.pdfUpload && !session.user?.isChild}<a class="btn2" href="/upload">{t('Add a book')}</a>{/if}
       {#if admin}<button type="button" class="btn" onclick={async () => { showAdd = true; if (!catalogue) catalogue = await get('/api/admin/catalogue'); }}>{t('Get more translations')}</button>{/if}
     </div>
     {#if error}<p class="error" role="alert">{error}</p>{/if}

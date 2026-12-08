@@ -12,7 +12,8 @@
     { label: t('Translations'), href: '/translations' },
     ...(session.user?.effective?.features?.pdfUpload && !session.user?.isChild ? [{ label: t('Upload'), href: '/upload' }] : []),
     ...(!session.user?.isChild ? [{ label: t('Settings'), href: '/settings' }] : []),
-    ...(session.user?.role === 'admin' ? [{ label: t('Admin'), href: '/admin/users' }] : []),
+    // the apps have no server to run: their few server settings (Bible sources) are under Settings
+    ...(session.user?.role === 'admin' && !session.status?.app ? [{ label: t('Admin'), href: '/admin/users' }] : []),
   ]);
   const active = (h) => route.path === h || (h === '/read' && route.path === '/library') || (h !== '/read' && route.path.startsWith(h.split('/').slice(0, 2).join('/')));
   async function logout() { await post('/api/logout'); await refresh(); navigate('/login'); }

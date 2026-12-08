@@ -1,11 +1,11 @@
-import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
+import { openDatabase } from './sqlite.js';
 
 export const DATA_DIR = process.env.DATA_DIR || path.resolve('data');
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
-export const db = new Database(path.join(DATA_DIR, 'openholybible.db'));
+export const db = await openDatabase(path.join(DATA_DIR, 'openholybible.db'));
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
 db.pragma('busy_timeout = 5000');
@@ -244,6 +244,13 @@ const MIGRATIONS = [
    ALTER TABLE sessions ADD COLUMN account_id INTEGER REFERENCES users(id) ON DELETE CASCADE;
    ALTER TABLE sessions ADD COLUMN choose INTEGER NOT NULL DEFAULT 0;
    UPDATE users SET managed_by = parent_id WHERE is_child = 1;`,
+  // syncing with the apps: when a bookmark last changed, and which were removed
+  `ALTER TABLE bookmarks ADD COLUMN updated_at INTEGER;
+   UPDATE bookmarks SET updated_at = created_at;
+   CREATE TABLE bookmark_removed (user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, translation_id TEXT NOT NULL,
+     book_id TEXT NOT NULL, chapter INTEGER NOT NULL, verse INTEGER NOT NULL, at INTEGER NOT NULL,
+     PRIMARY KEY (user_id, translation_id, book_id, chapter, verse)) WITHOUT ROWID;
+   ALTER TABLE user_settings ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0;`,
 ];
 
 db.exec('CREATE TABLE IF NOT EXISTS _migrations (n INTEGER PRIMARY KEY)');

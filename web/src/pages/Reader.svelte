@@ -210,7 +210,7 @@
     if (selected) {
       if (aiTab === 'rewrite') aiTab = 'explain';
       // the tap's own click lands on the backdrop that opens with the sheet; aiOpenedAt lets the backdrop ignore it
-      if (session.user?.effective?.features?.aiHelper && session.status) { if (!aiOpen) aiOpenedAt = Date.now(); aiOpen = true; }
+      if (session.user?.effective?.features?.aiHelper && session.status?.ai !== false) { if (!aiOpen) aiOpenedAt = Date.now(); aiOpen = true; }
       if (fullPage) controls = true;
     }
   }
@@ -369,7 +369,7 @@
   {#if audioOptions?.enabled && (audioOptions.recordings.length || audioOptions.voices.length)}
     <button type="button" class="tb" aria-pressed={playerOn} onclick={() => (playerOn ? (playerOn = false) : listen())}><Icon name="headphones" size={18} />{t('Listen')}</button>
   {/if}
-  {#if session.user?.effective?.features?.aiHelper && session.status}
+  {#if session.user?.effective?.features?.aiHelper && session.status?.ai !== false}
     <button type="button" class="tb" aria-pressed={aiOpen} onclick={() => (aiOpen = !aiOpen)}><Icon name="spark" size={18} />{t('AI helper')}</button>
   {/if}
 {/snippet}

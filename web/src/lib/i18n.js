@@ -11,7 +11,9 @@ const EN_ONE = {
   'expires in {n} days': 'expires in {n} day', 'and expires in {n} days.': 'and expires in {n} day.', 'Key saved. {n} Bibles are available.': 'Key saved. {n} Bible is available.',
 };
 
-export const uiLang = () => session.user?.language || session.status?.language || 'en';
+// the apps start in the device's language until a profile has its own
+const deviceLang = () => { const l = (typeof navigator !== 'undefined' && navigator.language || 'en').slice(0, 2).toLowerCase(); return l in DICTS || l === 'en' ? l : null; };
+export const uiLang = () => session.user?.language || (session.status?.app && !session.status?.setupDone && deviceLang()) || session.status?.language || 'en';
 
 export function t(text, vars) {
   const lang = uiLang();

@@ -129,13 +129,14 @@ export default async function reading(app) {
     WHERE user_id = ? ORDER BY created_at DESC`).all(req.user.id));
   app.post('/api/bookmarks', async (req) => {
     const { translationId, book, chapter: ch, verse, note = '', color = null } = req.body || {};
-    const id = db.prepare('INSERT INTO bookmarks (user_id, translation_id, book_id, chapter, verse, note, color, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(req.user.id, translationId, book, ch, verse || 1, String(note).slice(0, 2000), color, now()).lastInsertRowid;
+    const id = db.prepare('INSERT INTO bookmarks (user_id, translation_id, book_id, chapter, verse, note, color, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(req.user.id, translationId, book, ch, verse || 1, String(note).slice(0, 2000), color, now(), now()).lastInsertRowid;
+    db.prepare('DELETE FROM bookmark_removed WHERE user_id = ? AND translation_id = ? AND book_id = ? AND chapter = ? AND verse = ?').run(req.user.id, translationId, book, ch, verse || 1);
     return { id };
   });
   app.put('/api/bookmarks/:id', async (req) => {
     const { note, color } = req.body || {};
-    db.prepare('UPDATE bookmarks SET note = COALESCE(?, note), color = ? WHERE id = ? AND user_id = ?').run(note ?? null, color ?? null, +req.params.id, req.user.id);
+    db.prepare('UPDATE bookmarks SET note = COALESCE(?, note), color = ?, updated_at = ? WHERE id = ? AND user_id = ?').run(note ?? null, color ?? null, now(), +req.params.id, req.user.id);
     return { ok: true };
   });
   app.get('/api/bookmarks/chapter/:tid/:book/:ch', async (req) => db.prepare('SELECT id, verse, note, color FROM bookmarks WHERE user_id = ? AND book_id = ? AND chapter = ?')
@@ -150,7 +151,58 @@ export default async function reading(app) {
     };
   });
   app.delete('/api/bookmarks/:id', async (req) => {
-    db.prepare('DELETE FROM bookmarks WHERE id = ? AND user_id = ?').run(+req.params.id, req.user.id);
+    const bm = db.prepare('SELECT * FROM bookmarks WHERE id = ? AND user_id = ?').get(+req.params.id, req.user.id);
+    if (bm) {
+      db.prepare('DELETE FROM bookmarks WHERE id = ?').run(bm.id);
+      // remembered, so a synced device removes it too
+      db.prepare('INSERT OR REPLACE INTO bookmark_removed (user_id, translation_id, book_id, chapter, verse, at) VALUES (?, ?, ?, ?, ?, ?)').run(req.user.id, bm.translation_id, bm.book_id, bm.chapter, bm.verse, now());
+    }
+    return { ok: true };
+  });
+
+  // ---------- sync (the apps): reading places, bookmarks and settings of this profile; the newest change wins ----------
+  const syncState = (userId, since = 0) => ({
+    at: now(),
+    places: db.prepare('SELECT translation_id AS t, book_id AS b, chapter AS c, verse AS v, updated_at AS at FROM reading_places WHERE user_id = ? AND updated_at > ?').all(userId, since),
+    last: db.prepare('SELECT translation_id AS t, book_id AS b, chapter AS c, verse AS v, updated_at AS at FROM progress WHERE user_id = ?').get(userId) || null,
+    bookmarks: db.prepare('SELECT translation_id AS t, book_id AS b, chapter AS c, verse AS v, note, color, created_at AS created, COALESCE(updated_at, created_at) AS at FROM bookmarks WHERE user_id = ? AND COALESCE(updated_at, created_at) > ?').all(userId, since),
+    removed: db.prepare('SELECT translation_id AS t, book_id AS b, chapter AS c, verse AS v, at FROM bookmark_removed WHERE user_id = ? AND at > ?').all(userId, since),
+    settings: (() => { const r = db.prepare('SELECT json, updated_at AS at FROM user_settings WHERE user_id = ?').get(userId); return r && r.at > since ? { json: JSON.parse(r.json || '{}'), at: r.at } : null; })(),
+  });
+  app.get('/api/sync', async (req) => syncState(req.user.id, +req.query.since || 0));
+  app.post('/api/sync', async (req) => {
+    const u = req.user.id; const body = req.body || {};
+    db.transaction(() => {
+      for (const p of body.places || []) {
+        const cur = db.prepare('SELECT updated_at FROM reading_places WHERE user_id = ? AND translation_id = ?').get(u, p.t);
+        if (!cur || cur.updated_at < p.at) db.prepare(`INSERT INTO reading_places (user_id, translation_id, book_id, chapter, verse, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+          ON CONFLICT(user_id, translation_id) DO UPDATE SET book_id = excluded.book_id, chapter = excluded.chapter, verse = excluded.verse, updated_at = excluded.updated_at`).run(u, p.t, p.b, p.c, p.v, p.at);
+      }
+      if (body.last) {
+        const cur = db.prepare('SELECT updated_at FROM progress WHERE user_id = ?').get(u);
+        if (!cur || cur.updated_at < body.last.at) db.prepare(`INSERT INTO progress (user_id, translation_id, book_id, chapter, verse, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+          ON CONFLICT(user_id) DO UPDATE SET translation_id = excluded.translation_id, book_id = excluded.book_id, chapter = excluded.chapter, verse = excluded.verse, updated_at = excluded.updated_at`).run(u, body.last.t, body.last.b, body.last.c, body.last.v, body.last.at);
+      }
+      for (const m of body.bookmarks || []) {
+        const cur = db.prepare('SELECT id, COALESCE(updated_at, created_at) AS at FROM bookmarks WHERE user_id = ? AND translation_id = ? AND book_id = ? AND chapter = ? AND verse = ?').get(u, m.t, m.b, m.c, m.v);
+        const gone = db.prepare('SELECT at FROM bookmark_removed WHERE user_id = ? AND translation_id = ? AND book_id = ? AND chapter = ? AND verse = ?').get(u, m.t, m.b, m.c, m.v);
+        if (gone && gone.at >= m.at) continue;
+        if (cur && cur.at >= m.at) continue;
+        if (cur) db.prepare('UPDATE bookmarks SET note = ?, color = ?, updated_at = ? WHERE id = ?').run(String(m.note || '').slice(0, 2000), m.color || null, m.at, cur.id);
+        else db.prepare('INSERT INTO bookmarks (user_id, translation_id, book_id, chapter, verse, note, color, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(u, m.t, m.b, m.c, m.v, String(m.note || '').slice(0, 2000), m.color || null, m.created || m.at, m.at);
+        if (gone) db.prepare('DELETE FROM bookmark_removed WHERE user_id = ? AND translation_id = ? AND book_id = ? AND chapter = ? AND verse = ?').run(u, m.t, m.b, m.c, m.v);
+      }
+      for (const r of body.removed || []) {
+        const cur = db.prepare('SELECT id, COALESCE(updated_at, created_at) AS at FROM bookmarks WHERE user_id = ? AND translation_id = ? AND book_id = ? AND chapter = ? AND verse = ?').get(u, r.t, r.b, r.c, r.v);
+        if (cur && cur.at > r.at) continue;
+        if (cur) db.prepare('DELETE FROM bookmarks WHERE id = ?').run(cur.id);
+        db.prepare('INSERT OR REPLACE INTO bookmark_removed (user_id, translation_id, book_id, chapter, verse, at) VALUES (?, ?, ?, ?, ?, ?)').run(u, r.t, r.b, r.c, r.v, r.at);
+      }
+      if (body.settings && !req.user.is_child) {
+        const cur = db.prepare('SELECT updated_at FROM user_settings WHERE user_id = ?').get(u);
+        if (!cur || cur.updated_at < body.settings.at) db.prepare('INSERT INTO user_settings (user_id, json, updated_at) VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET json = excluded.json, updated_at = excluded.updated_at').run(u, JSON.stringify(body.settings.json || {}), body.settings.at);
+      }
+    })();
     return { ok: true };
   });
 

@@ -1,0 +1,19 @@
+{
+  "name": "openholybible-android",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Unlicense",
+  "description": "OpenHolyBible for Android: the OpenHolyBible server runs on the phone (Node.js for Mobile Apps); a server is optional.",
+  "scripts": {
+    "stage": "node stage.js",
+    "sync": "node stage.js && npx cap sync android"
+  },
+  "dependencies": {
+    "@capacitor/android": "^8.0.0",
+    "@capacitor/core": "^8.0.0",
+    "@capawesome/capacitor-nodejs": "^0.3.1"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^8.0.0"
+  }
+}

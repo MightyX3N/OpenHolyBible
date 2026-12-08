@@ -12,7 +12,8 @@ A self-hosted Bible reading app for your browser. Run it with Docker on your own
 - **Accounts** — private (invite links and QR codes, profile picker) or public (open sign-up, optional approval). Every profile keeps its own reading place, bookmarks, highlights, notes and settings. Parents can add child profiles with a PIN.
 - **Groups and limits** — limit AI questions, voice minutes and upload size per group, give a group its own shelf (for example a Kids group with kid-friendly AI), or lock a book to a group.
 - **API and webhooks** — scoped API keys and signed webhooks, so a donation or payment system (or anything else) can add people to groups. Docs at `/api/docs` on your server.
-- **Installable** — works as a PWA. Interface in English and Danish.
+- **Apps for Android, Windows, Linux and Mac** — they work on their own, with profiles (optional PIN) on the device. Connecting to your server is optional and adds the AI helper, AI voices and syncing of reading places, bookmarks and settings.
+- **Installable** — the web app works as a PWA. Interface in English and Danish.
 
 ## Quick start
 
@@ -57,6 +58,14 @@ Everything else is set in the app under **Admin**.
 ```sh
 docker compose pull && docker compose up -d
 ```
+
+## Apps
+
+Download them from the [releases](https://github.com/MightyX3N/OpenHolyBible/releases): an APK for Android (pick `arm64-v8a` for almost every phone), a zip or setup for Windows, an AppImage for Linux and a dmg for Mac.
+
+The apps run the OpenHolyBible server inside themselves, only for that device (Node.js for Mobile Apps on Android, Electron on the desktop). On first start, choose **On this device only** or **Connect to a server**; you can connect later from Settings. When connecting, each profile on the device can be added to your server account, linked to a profile there, or kept on the device.
+
+Building them: `apps/desktop` (`node stage.js && npx electron-builder`) and `apps/android` (`node stage.js && npx cap sync android`, then Gradle). Release builds run on GitHub Actions when a `v*` tag is pushed; Android signing needs the `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD` repository secrets.
 
 ## Licences
 

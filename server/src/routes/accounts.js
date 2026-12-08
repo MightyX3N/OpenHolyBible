@@ -6,7 +6,8 @@ import {
 } from '../auth.js';
 import { emit } from '../services/webhooks.js';
 import { catalogue, importTranslation } from '../services/translations.js';
-import { listModels, testConnection } from '../services/ai.js';
+import { listModels, testConnection, aiEnabled } from '../services/ai.js';
+import { APP, appStatus } from '../app.js';
 import { saveAudioConfig } from '../services/audio.js';
 
 export const COLORS = ['#7A2E24', '#2F5A3A', '#2C4A6B', '#8A5A12', '#5B3F7A'];
@@ -38,6 +39,7 @@ export default async function accounts(app) {
     return {
       setupDone: !!s.setupDone, mode: s.mode, approval: !!s.approval, serverName: s.name, language: s.language,
       profilePicker: s.mode === 'private' && s.profilePicker !== false, profileColors: COLORS,
+      app: APP ? appStatus(req.user) : null, ai: aiEnabled() || !!(APP && appStatus(req.user)?.connected),
       user: req.user ? { ...publicUser(req.user), effective: effective(req.user), usage: usageToday(req.user.id),
         profiles: profilesOf(req.user.session_account || accountOf(req.user)).length, chooseProfile: !!req.user.session_choose } : null,
     };
@@ -153,7 +155,10 @@ export default async function accounts(app) {
     if (u.status !== 'active') return reply.code(403).send({ error: 'This account is turned off.' });
     // an account with more profiles asks who is reading
     const choose = !u.parent_id && profilesOf(u.id).length > 1;
-    setSessionCookie(reply, createSession(u.id, { choose }), remember);
+    const session = createSession(u.id, { choose });
+    // the apps keep the session themselves and send it as a bearer token
+    if (req.body?.token) return { ok: true, token: session, account: publicUser(u), profiles: profilesOf(accountOf(u)).map((p) => ({ id: p.id, displayName: p.display_name, avatarColor: p.avatar_color, isChild: !!p.is_child, hasPin: !!p.pin_hash })) };
+    setSessionCookie(reply, session, remember);
     return { ok: true, chooseProfile: choose };
   });
 
@@ -173,9 +178,9 @@ export default async function accounts(app) {
   // ---------- my account ----------
   app.put('/api/me', { preHandler: requireUser }, async (req, reply) => {
     if (req.user.is_child) return reply.code(403).send({ error: 'A parent manages this profile.' });
-    const { displayName, language, email } = req.body || {};
-    db.prepare('UPDATE users SET display_name = COALESCE(?, display_name), language = COALESCE(?, language), email = COALESCE(?, email) WHERE id = ?')
-      .run(displayName?.slice(0, 60) || null, language || null, email ?? null, req.user.id);
+    const { displayName, language, email, avatarColor } = req.body || {};
+    db.prepare('UPDATE users SET display_name = COALESCE(?, display_name), language = COALESCE(?, language), email = COALESCE(?, email), avatar_color = COALESCE(?, avatar_color) WHERE id = ?')
+      .run(displayName?.slice(0, 60) || null, language || null, email ?? null, COLORS.includes(avatarColor) ? avatarColor : null, req.user.id);
     return { ok: true };
   });
 
@@ -195,7 +200,7 @@ export default async function accounts(app) {
     if (req.user.is_child) return reply.code(403).send({ error: 'A parent manages this profile.' });
     const cur = json(db.prepare('SELECT json FROM user_settings WHERE user_id = ?').get(req.user.id)?.json || '{}', {});
     const next = { ...cur, ...(req.body || {}) };
-    db.prepare('INSERT INTO user_settings (user_id, json) VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET json = excluded.json').run(req.user.id, JSON.stringify(next));
+    db.prepare('INSERT INTO user_settings (user_id, json, updated_at) VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET json = excluded.json, updated_at = excluded.updated_at').run(req.user.id, JSON.stringify(next), now());
     return next;
   });
 
@@ -234,6 +239,16 @@ export default async function accounts(app) {
     return { ok: true };
   });
 
+  // a session of its own for one profile of my account (the apps keep one per linked profile)
+  app.post('/api/account/profile-token', { preHandler: requireUser }, async (req, reply) => {
+    if (req.user.is_child) return reply.code(403).send({ error: 'A parent manages this profile.' });
+    const { id, pin } = req.body || {};
+    const target = profilesOf(acct(req)).find((u) => u.id === +id);
+    if (!target) return reply.code(404).send({ error: 'Profile not found.' });
+    if (target.pin_hash && target.id !== req.user.id && !(await verifySecret(target.pin_hash, String(pin || ''))) && req.user.parent_id) return reply.code(401).send({ error: 'That PIN is not right.' });
+    return { token: createSession(target.id), profile: publicUser(target) };
+  });
+
   app.get('/api/family', { preHandler: requireUser }, async (req) => profilesOf(acct(req)).filter((u) => u.parent_id).map((u) => profileOut(u, req.user)));
 
   app.post('/api/family', { preHandler: requireUser }, async (req, reply) => {
@@ -247,8 +262,9 @@ export default async function accounts(app) {
     while (db.prepare('SELECT 1 FROM users WHERE username = ?').get(username)) username = `${base}${++i}`;
     const family = profilesOf(account);
     const manager = kid ? (family.find((u) => u.id === +managedBy && !u.is_child)?.id || req.user.id) : null;
+    // on a device (the apps) grown-ups look after it, so they can download Bibles and change settings
     const id = db.prepare(`INSERT INTO users (username, display_name, pin_hash, role, is_child, parent_id, managed_by, avatar_color, language, created_at)
-      VALUES (?, ?, ?, 'reader', ?, ?, ?, ?, ?, ?)`).run(username, name.trim().slice(0, 40), pin ? await hashSecret(String(pin)) : null, kid ? 1 : 0, account, manager,
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(username, name.trim().slice(0, 40), pin ? await hashSecret(String(pin)) : null, APP && !kid ? 'admin' : 'reader', kid ? 1 : 0, account, manager,
       COLORS.includes(color) ? color : pickColor(), req.user.language, now()).lastInsertRowid;
     if (kid) {
       const kids = groupId ? db.prepare('SELECT id FROM groups WHERE id = ?').get(groupId) : db.prepare("SELECT id FROM groups WHERE ai_style = 'kids' ORDER BY id LIMIT 1").get();
@@ -278,7 +294,7 @@ export default async function accounts(app) {
     }
     if (settings) {
       const cur = json(db.prepare('SELECT json FROM user_settings WHERE user_id = ?').get(c.id)?.json || '{}', {});
-      db.prepare('INSERT INTO user_settings (user_id, json) VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET json = excluded.json').run(c.id, JSON.stringify({ ...cur, ...settings }));
+      db.prepare('INSERT INTO user_settings (user_id, json, updated_at) VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET json = excluded.json, updated_at = excluded.updated_at').run(c.id, JSON.stringify({ ...cur, ...settings }), now());
     }
     return { ok: true };
   });

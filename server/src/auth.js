@@ -1,14 +1,28 @@
 import crypto from 'node:crypto';
-import argon2 from 'argon2';
 import { db, now, json } from './db.js';
 
 const SESSION_DAYS = 60;
 export const COOKIE = 'ohb_session';
 
-export const hashSecret = (s) => argon2.hash(s, { type: argon2.argon2id });
+// Passwords and PINs: argon2id on servers; scrypt (built into Node) inside the apps, where native modules can't be built.
+// Both kinds of stored hash are checked, so data can move between them.
+let argon2 = null;
+try { if (process.env.OHB_HASH !== 'scrypt') argon2 = (await import('argon2')).default; } catch {}
+const scrypt = (s, salt) => new Promise((res, rej) => crypto.scrypt(String(s), salt, 32, { N: 16384, r: 8, p: 1 }, (e, k) => (e ? rej(e) : res(k))));
+export const hashSecret = async (s) => {
+  if (argon2) return argon2.hash(s, { type: argon2.argon2id });
+  const salt = crypto.randomBytes(16);
+  return `scrypt$16384$8$1$${salt.toString('base64')}$${(await scrypt(s, salt)).toString('base64')}`;
+};
 export const verifySecret = async (hash, s) => {
   if (!hash) return false;
-  try { return await argon2.verify(hash, s); } catch { return false; }
+  try {
+    if (hash.startsWith('scrypt$')) {
+      const [, , , , salt, key] = hash.split('$');
+      return crypto.timingSafeEqual(await scrypt(s, Buffer.from(salt, 'base64')), Buffer.from(key, 'base64'));
+    }
+    return argon2 ? await argon2.verify(hash, s) : false;
+  } catch { return false; }
 };
 export const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
 export const randomToken = (bytes = 32) => crypto.randomBytes(bytes).toString('base64url');
@@ -36,7 +50,9 @@ export function setSessionCookie(reply, token, remember = true) {
 }
 
 export function userFromRequest(req) {
-  const token = req.cookies?.[COOKIE];
+  // the browser sends its session as a cookie; the apps send it as a bearer token
+  const bearer = /^Bearer\s+(\S+)$/i.exec(req.headers?.authorization || '')?.[1];
+  const token = req.cookies?.[COOKIE] || bearer;
   if (!token) return null;
   const row = db.prepare(`SELECT u.*, s.account_id AS session_account, s.choose AS session_choose, s.token_hash AS session_hash FROM sessions s JOIN users u ON u.id = s.user_id
     WHERE s.token_hash = ? AND s.expires_at > ?`).get(sha256(token), now());

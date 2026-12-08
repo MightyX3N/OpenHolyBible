@@ -5,6 +5,12 @@
   import Dialog from '../components/Dialog.svelte';
   import { get, post, put, del } from '../lib/api.js';
   import { session, refresh, applyTheme } from '../lib/session.svelte.js';
+  // the apps: the connected server
+  let conn = $state(null); let syncing = $state(false);
+  async function loadConn() { if (session.status?.app) try { conn = await get('/api/app/connection'); } catch {} }
+  $effect(() => { if (session.status?.app) loadConn(); });
+  async function syncNow() { syncing = true; try { await post('/api/app/sync'); await loadConn(); } finally { syncing = false; } }
+  async function disconnect() { if (!confirm(t('Disconnect from {name}? Everything stays on this device.', { name: conn.name }))) return; await post('/api/app/disconnect'); await loadConn(); await refresh(); }
   import { navigate } from '../lib/router.svelte.js';
   import { t, LANGUAGES, langName } from '../lib/i18n.js';
 
@@ -94,13 +100,27 @@
           <label class="field">{t('When I turn on rewrite, show it')}<select class="input" value={s.rewriteShow || 'side'} onchange={(e) => set({ rewriteShow: e.target.value })}><option value="side">{t('Side by side with the original')}</option><option value="replace">{t('Replace the page')}</option></select></label>
           <label class="check"><input type="checkbox" checked={s.goodToKnow !== false} onchange={(e) => set({ goodToKnow: e.target.checked })}>{t('Show “good to know” notes')}</label>
         </section>
+        {#if session.status?.app && !session.user?.isChild}
+          <section class="card"><h2>{t('Server')}</h2>
+            {#if conn?.connected}
+              <p class="note">{t('Connected to {name}', { name: conn.name })} · {conn.url.replace(/^https?:\/\//, '')} · {t('as {user}', { user: conn.account?.username })}</p>
+              <ul class="links">{#each conn.links as l}<li>{t('{name}: synced {when}', { name: l.remoteName || '', when: l.lastSync ? new Date(l.lastSync).toLocaleString() : t('not yet') })}{#if l.error} · <span class="error-text">{l.error}</span>{/if}</li>{/each}</ul>
+              <div class="row"><button type="button" class="btn2" onclick={syncNow} disabled={syncing}>{syncing ? t('Syncing…') : t('Sync now')}</button>
+                <a class="btn2" href="/connect">{t('Link profiles again')}</a>
+                <button type="button" class="btn2" onclick={disconnect}>{t('Disconnect')}</button></div>
+            {:else}
+              <p class="note">{t('On this device only. Connect to an OpenHolyBible server for the AI helper, AI voices, and to keep your place in sync on all your devices.')}</p>
+              <div class="row"><a class="btn" href="/connect">{t('Connect to a server')}</a>{#if session.user?.role === 'admin'}<a class="btn2" href="/admin/sources">{t('Bible sources')}</a>{/if}</div>
+            {/if}
+          </section>
+        {/if}
         <section class="card"><h2>{t('Account')}</h2>
           <div class="grid" style="--min:180px">
             <label class="field">{t('Display name')}<input class="input" bind:value={displayName} onchange={saveAccount}></label>
             <label class="field">{t('App language')}<select class="input" bind:value={language} onchange={saveAccount}>{#each LANGUAGES as l}<option value={l.code}>{l.name}</option>{/each}</select></label>
           </div>
-          <div class="row">{#if session.user?.isAccount}<button type="button" class="btn2" onclick={() => (pw = { current: '', next: '', next2: '' })}>{t('Change password')}</button>{/if}
-            <button type="button" class="btn2" onclick={everywhere}>{t('Log out on all devices')}</button><a class="btn2" href="/family">{t('Profiles')}</a>{#if session.user?.profiles > 1}<a class="btn2" href="/who?next=%2Fsettings">{t('Switch profile')}</a>{/if}</div>
+          <div class="row">{#if session.user?.isAccount && !session.status?.app}<button type="button" class="btn2" onclick={() => (pw = { current: '', next: '', next2: '' })}>{t('Change password')}</button>{/if}
+            {#if !session.status?.app}<button type="button" class="btn2" onclick={everywhere}>{t('Log out on all devices')}</button>{/if}<a class="btn2" href="/family">{t('Profiles')}</a>{#if session.user?.profiles > 1}<a class="btn2" href="/who?next=%2Fsettings">{t('Switch profile')}</a>{/if}</div>
         </section>
       </div>
     </div>
@@ -146,4 +166,6 @@
   .mk li { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 10px 0; border-bottom: 1px solid var(--line3); }
   .mk a { font-weight: 600; } .mk p { flex-basis: 100%; margin: 0; font-family: var(--serif); font-size: 16px; }
   .mk .small { margin-left: auto; }
+  .links { margin: 0; padding-left: 18px; font-size: 14px; color: var(--muted); }
+  .error-text { color: var(--accent); }
 </style>

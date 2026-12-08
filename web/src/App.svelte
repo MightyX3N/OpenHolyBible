@@ -9,6 +9,10 @@
   import Reader from './pages/Reader.svelte';
   import Library from './pages/Library.svelte';
   import Who from './pages/Who.svelte';
+  import { t } from './lib/i18n.js';
+  import AppWelcome from './pages/AppWelcome.svelte';
+  import ProfileNew from './pages/ProfileNew.svelte';
+  import Connect from './pages/Connect.svelte';
   import Translations from './pages/Translations.svelte';
   import Upload from './pages/Upload.svelte';
   import Settings from './pages/Settings.svelte';
@@ -27,19 +31,22 @@
     if (!session.loaded) return { c: null };
     const s = session.status;
     const p = route.path;
-    if (!s.setupDone) return { c: Setup };
+    if (!s.setupDone) return { c: s.app ? AppWelcome : Setup };
     let m;
     if ((m = match('/join/:code', p))) return { c: Invite, props: { code: m.code } };
     if (!session.user) {
+      if (s.app) return { c: null, closed: true }; // the app opens itself with its own key
       if (p === '/signup' && s.mode === 'public') return { c: Signup };
       return { c: Login };
     }
     if (p === '/who') return { c: Who };
+    if (p === '/profiles/new') return { c: ProfileNew };
     // an account with several profiles asks who is reading first
-    if (session.user.chooseProfile && p !== '/family') return { redirect: `/who?next=${encodeURIComponent(p === '/' || PUBLIC.includes(p) ? '/read' : p + (location.search || ''))}` };
+    if (session.user.chooseProfile && p !== '/family' && p !== '/profiles/new') return { redirect: `/who?next=${encodeURIComponent(p === '/' || PUBLIC.includes(p) ? '/read' : p + (location.search || ''))}` };
     if (p === '/' || PUBLIC.includes(p)) return { redirect: '/read' };
     if (p === '/read') return { c: Reader };
     if (p === '/library') return { c: Library };
+    if (p === '/connect' && s.app) return { c: Connect };
     if (p === '/translations') return { c: Translations };
     if (p === '/upload') return { c: Upload };
     if ((m = match('/upload/:id', p))) return { c: Upload, props: { id: m.id } };
@@ -61,4 +68,6 @@
 {:else if view.c}
   {@const C = view.c}
   <C {...(view.props || {})} />
+{:else if view.closed}
+  <p class="note" style="margin:48px 24px;text-align:center">{t('Close OpenHolyBible and open it again.')}</p>
 {/if}

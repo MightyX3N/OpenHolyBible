@@ -16,6 +16,7 @@ import { resumeJobs } from './services/audio.js';
 import { upgradeDownloads } from './services/translations.js';
 import { loadBookNamesIntoParser } from './services/translations.js';
 import { API_DOCS } from './docs.js';
+import appMode, { APP, appHooks } from './app.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = process.env.PUBLIC_DIR || path.resolve(here, '../public');
@@ -29,6 +30,7 @@ app.addHook('onRequest', async (req) => { if (req.url.startsWith('/api/') && !re
 app.get('/api/health', async () => ({ ok: true }));
 app.get('/api/docs', async (req, reply) => reply.type('text/markdown; charset=utf-8').send(API_DOCS));
 
+if (APP) { appHooks(app); await app.register(appMode); }
 await app.register(accounts);
 await app.register(admin);
 await app.register(external);
@@ -54,4 +56,6 @@ recheckOldUploads().catch(() => {});
 upgradeDownloads().catch(() => {});
 
 const port = +process.env.PORT || 8080;
-await app.listen({ port, host: '0.0.0.0' });
+// inside the apps the server is only for this device
+await app.listen({ port, host: APP ? '127.0.0.1' : (process.env.HOST || '0.0.0.0') });
+if (process.send) process.send({ ready: true, port: app.server.address().port });

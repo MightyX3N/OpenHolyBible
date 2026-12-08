@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>OpenHolyBible</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #F6F0E4; color: #4A423B; font: 15px system-ui, sans-serif; }
+  main { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; padding: 24px; box-sizing: border-box; text-align: center; }
+  p { margin: 0; max-width: 320px; line-height: 1.5; }
+</style>
+</head>
+<body>
+<main>
+  <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="#7A2E24" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 5c3-1.5 6-1.5 10 1 4-2.5 7-2.5 10-1v14c-3-1.5-6-1.5-10 1-4-2.5-7-2.5-10-1z"/><path d="M12 6v14"/><path d="M7 8.5v3M5.5 10h3"/></svg>
+  <p id="msg">Opening…</p>
+</main>
+<script>
+  // The OpenHolyBible server runs inside the app (Node.js for Mobile Apps). When it is listening, open it.
+  (function () {
+    var C = window.Capacitor;
+    var msg = document.getElementById('msg');
+    if (!C || !C.registerPlugin) { msg.textContent = 'This page only works inside the OpenHolyBible app.'; return; }
+    var Nodejs = C.registerPlugin('Nodejs');
+    var opened = false;
+    function open(info) {
+      if (opened || !info || !info.port) return;
+      opened = true;
+      location.replace('http://127.0.0.1:' + info.port + '/app/open?k=' + encodeURIComponent(info.key));
+    }
+    Nodejs.addListener('message', function (e) {
+      if (e.eventName === 'server') open(e.args && e.args[0]);
+      if (e.eventName === 'failed') msg.textContent = 'OpenHolyBible could not start: ' + ((e.args && e.args[0]) || '');
+    });
+    function ask() { Nodejs.send({ eventName: 'where', args: [] }).catch(function () {}); }
+    Nodejs.addListener('ready', ask);
+    Nodejs.isReady().then(function (r) { if (r.ready) ask(); });
+    // the first start unpacks the app, which takes a little while
+    setTimeout(function () { if (!opened) msg.textContent = 'Getting ready for the first time…'; }, 2500);
+    setInterval(function () { if (!opened) ask(); }, 1500);
+  })();
+</script>
+</body>
+</html>

@@ -37,7 +37,7 @@ export async function importFile(file, kind) {
     }
     files.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
   } else files = [{ name: file, text: fs.readFileSync(file, 'utf8').replace(/^﻿/, '') }];
-  const r = readBibleFiles(files);
+  const r = await readBibleFiles(files);
   if (!r || !r.books.length) throw new Error('No Bible books were found in this file.');
   return { problems: r.problems || [], author: null, cover: null, assets: [], ...r };
 }

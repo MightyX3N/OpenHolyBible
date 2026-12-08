@@ -1,13 +1,35 @@
 // Bible files: USFM, USX, USFX, OSIS and Zefania XML → books of chapters in the shared book format.
 // Everything comes from the markup in the file (books, chapters, verses, headings, poetry, notes); nothing is guessed.
 import { createRequire } from 'node:module';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { DomUtils } from 'htmlparser2';
 import { parseDocument } from 'htmlparser2';
 import { BOOKS, BOOK_BY_ID } from '../../bible/books.js';
 
 const require = createRequire(import.meta.url);
-const { USFMParser } = require('usfm-grammar');
-const { XMLSerializer } = require('@xmldom/xmldom');
+
+// usfm-grammar: the native build on servers; its WebAssembly build where native modules can't be built (the apps)
+let usfmParser = null;
+async function usfmToUsx(text) {
+  if (!usfmParser) {
+    try {
+      const { USFMParser } = require('usfm-grammar');
+      const { XMLSerializer } = require('@xmldom/xmldom');
+      usfmParser = (src) => { const p = new USFMParser(src); return { errors: p.errors || [], usx: new XMLSerializer().serializeToString(p.toUSX(true)) }; };
+    } catch {
+      const fs = await import('node:fs');
+      const dir = path.dirname(require.resolve('usfm-grammar-web/package.json'));
+      const { USFMParser } = await import(pathToFileURL(path.join(dir, 'dist/bundle.mjs')).href);
+      // its loader fetches the .wasm files; in Node they are read from disk
+      const realFetch = globalThis.fetch;
+      globalThis.fetch = async (u, o) => (/^(https?|data|blob):/.test(String(u)) ? realFetch(u, o) : new Response(fs.readFileSync(String(u).startsWith('file:') ? new URL(String(u)) : String(u)), { headers: { 'content-type': 'application/wasm' } }));
+      try { await USFMParser.init(path.join(dir, 'tree-sitter-usfm.wasm'), path.join(dir, 'web-tree-sitter.wasm')); } finally { globalThis.fetch = realFetch; }
+      usfmParser = (src) => { const p = new USFMParser(src); const x = p.toUSX(true); return { errors: p.errors || [], usx: typeof x === 'string' ? x : x.outerHTML || String(x) }; };
+    }
+  }
+  return usfmParser(text);
+}
 
 // books outside the 66 (USFM codes, in the usual order)
 const EXTRA = ['TOB', 'JDT', 'ESG', 'WIS', 'SIR', 'BAR', 'LJE', 'S3Y', 'SUS', 'BEL', '1MA', '2MA', '3MA', '4MA', '1ES', '2ES', 'MAN', 'PS2', 'ODA', 'PSS', 'EZA', '5EZ', '6EZ', 'DAG', 'PS3', '2BA', 'LBA', 'JUB', 'ENO', '1MQ', '2MQ', '3MQ', 'REP', '4BA', 'LAO'];
@@ -126,19 +148,16 @@ const CHAR = { it: 'i', bd: 'b', bdit: 'bi', em: 'i', add: 'i', sc: 'sc', nd: 's
 const SKIP_CHAR = new Set(['fig', 'rq', 'va', 'vp', 'ca', 'cp', 'xt', 'fr', 'xo', 'fv', 'rb', 'jmp']);
 
 /** USFM: turned into USX with usfm-grammar (a full USFM 3 parser), then read like USX */
-export function readUsfm(texts, bb = new BibleBuilder()) {
+export async function readUsfm(texts, bb = new BibleBuilder()) {
   for (const src of [].concat(texts)) {
     // word-level markup (\w word|strong="H1234"\w*) carries study data the reader does not use; keeping only the word
     // makes parsing much faster and avoids nesting that some files get wrong
     const clean = String(src).replace(/\\\+?w\s+([^|\\]*?)(?:\|[^\\]*)?\\\+?w\*/g, '$1');
-    let usx;
-    try {
-      const parser = new USFMParser(clean);
-      if (parser.errors?.length) bb.problems.push({ message: `${clean.match(/\\id\s+(\S+)/)?.[1] || 'A book'}: ${parser.errors.length} place(s) in the USFM could not be read and were left out.` });
-      usx = new XMLSerializer().serializeToString(parser.toUSX(true));
-    }
+    let out;
+    try { out = await usfmToUsx(clean); }
     catch (e) { bb.problems.push({ message: `A USFM file could not be read: ${String(e.message || e).slice(0, 160)}` }); continue; }
-    readUsx(usx, bb);
+    if (out.errors.length) bb.problems.push({ message: `${clean.match(/\\id\s+(\S+)/)?.[1] || 'A book'}: ${out.errors.length} place(s) in the USFM could not be read and were left out.` });
+    readUsx(out.usx, bb);
   }
   return bb;
 }
@@ -317,14 +336,14 @@ export function sniffBibleText(text) {
 }
 
 /** Bible file(s) → {format, books, title, language}. files: [{name, text}] */
-export function readBibleFiles(files) {
+export async function readBibleFiles(files) {
   const bb = new BibleBuilder();
   let format = null; let title = null; let language = null;
   for (const f of files) {
     const kind = sniffBibleText(f.text);
     if (!kind) continue;
     format ??= kind;
-    if (kind === 'usfm') readUsfm(f.text, bb);
+    if (kind === 'usfm') await readUsfm(f.text, bb);
     else if (kind === 'usx' || kind === 'usfx') readUsx(f.text, bb);
     else if (kind === 'osis') {
       readOsis(f.text, bb);

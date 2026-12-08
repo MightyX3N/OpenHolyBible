@@ -56,11 +56,14 @@
           </button></li>
         {/each}
         {#if canManage}
-          <li><a href="/family?add=1" class="add"><span class="av dash"><Icon name="plus" size={34} /></span><strong>{t('Add profile')}</strong></a></li>
+          <li><a href="/profiles/new" class="add"><span class="av dash"><Icon name="plus" size={34} /></span><strong>{t('Add profile')}</strong></a></li>
         {/if}
       </ul>
       {#if profiles.some((p) => p.hasPin)}<p class="note"><Icon name="lock" size={13} /> {t('Profiles with a lock ask for their PIN.')}</p>{/if}
       {#if canManage}<a href="/family" class="btn2">{t('Manage profiles')}</a>{/if}
+      {#if session.status?.app}
+        <p class="note">{#if session.status.app.connected}{t('Connected to {name}', { name: session.status.app.server.name })}{:else}{t('On this device only')}{#if canManage} · <a href="/connect">{t('Connect to a server')}</a>{/if}{/if}</p>
+      {/if}
     </main>
   {:else}
     <main class="pinpad">

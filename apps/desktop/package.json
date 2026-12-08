@@ -1,0 +1,84 @@
+{
+  "name": "openholybible-desktop",
+  "productName": "OpenHolyBible",
+  "version": "0.1.0",
+  "description": "Read the Bible and your own books. Works on its own; connect to an OpenHolyBible server for AI and sync.",
+  "license": "Unlicense",
+  "author": "OpenHolyBible",
+  "main": "main.js",
+  "type": "commonjs",
+  "scripts": {
+    "stage": "node stage.js",
+    "start": "electron .",
+    "dist": "electron-builder"
+  },
+  "build": {
+    "appId": "io.github.mightyx3n.openholybible",
+    "productName": "OpenHolyBible",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "stage",
+        "to": "app",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "zip",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png"
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "tar.gz"
+      ],
+      "category": "Education",
+      "icon": "build/icon.png"
+    },
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "category": "public.app-category.books",
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "OpenHolyBible-${version}-windows-setup.${ext}"
+    },
+    "artifactName": "OpenHolyBible-${version}-${os}-${arch}.${ext}"
+  },
+  "devDependencies": {
+    "electron": "^38.0.0",
+    "electron-builder": "^26.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MightyX3N/OpenHolyBible.git"
+  }
+}
