@@ -3,6 +3,7 @@ FROM node:22-bookworm-slim AS web
 WORKDIR /app/web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci
+COPY shared/ /app/shared/
 COPY web/ ./
 RUN npx vite build --outDir /app/public
 
@@ -24,6 +25,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app/server
 COPY --from=deps /app/server/node_modules ./node_modules
 COPY server/ ./
+COPY shared/ /app/shared/
 COPY --from=web /app/public ./public
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN mkdir -p /data && chown node:node /data

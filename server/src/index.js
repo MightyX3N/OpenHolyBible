@@ -13,6 +13,7 @@ import admin from './routes/admin.js';
 import external from './routes/external.js';
 import { startWebhookWorker } from './services/webhooks.js';
 import { resumeJobs } from './services/audio.js';
+import { upgradeDownloads } from './services/translations.js';
 import { loadBookNamesIntoParser } from './services/translations.js';
 import { API_DOCS } from './docs.js';
 
@@ -50,6 +51,7 @@ resumeJobs();
 db.prepare("UPDATE translations SET status = 'error', error = 'The server restarted during download. Try again.' WHERE status IN ('downloading', 'processing') AND source != 'upload'").run();
 db.prepare("UPDATE translations SET split_version = 0 WHERE source = 'upload' AND status = 'processing'").run(); // cut off by a restart: check again
 recheckOldUploads().catch(() => {});
+upgradeDownloads().catch(() => {});
 
 const port = +process.env.PORT || 8080;
 await app.listen({ port, host: '0.0.0.0' });

@@ -7,6 +7,7 @@
   import Invite from './pages/Invite.svelte';
   import Login from './pages/Login.svelte';
   import Reader from './pages/Reader.svelte';
+  import Library from './pages/Library.svelte';
   import Translations from './pages/Translations.svelte';
   import Upload from './pages/Upload.svelte';
   import Settings from './pages/Settings.svelte';
@@ -34,6 +35,7 @@
     }
     if (p === '/' || PUBLIC.includes(p)) return { redirect: '/read' };
     if (p === '/read') return { c: Reader };
+    if (p === '/library') return { c: Library };
     if (p === '/translations') return { c: Translations };
     if (p === '/upload') return { c: Upload };
     if ((m = match('/upload/:id', p))) return { c: Upload, props: { id: m.id } };

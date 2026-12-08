@@ -19,7 +19,12 @@
     "argon2": "^0.45.2",
     "better-sqlite3": "^12.11.1",
     "fastify": "^5.12.8",
+    "htmlparser2": "^10.1.0",
+    "image-size": "^2.3.0",
+    "iso-639-3": "^3.0.1",
+    "jszip": "^3.10.2",
     "pdfjs-dist": "^4.10.38",
-    "qrcode": "^1.5.4"
+    "qrcode": "^1.5.4",
+    "usfm-grammar": "^3.2.3"
   }
 }

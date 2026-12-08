@@ -8,18 +8,19 @@
    * ai: a $state object owned by the reader page ({result, error, busy, about, askedKey, seq}), so the answer stays
    * when pages turn or the panel is shown in another place. It only changes when a new verse is tapped or a new question is asked.
    */
-  let { tr, book, bookName, chapter, from, to, pageFrom, pageTo, selKey = null, ai, mode = 'aside', tab = $bindable('explain'), onClose, onJump, onRewrite, rewriteOn = false } = $props();
+  let { tr, book, bookName, chapter, chapterTitle = null, from, to, pageFrom, pageTo, selKey = null, ai, mode = 'aside', tab = $bindable('explain'), onClose, onJump, onRewrite, rewriteOn = false } = $props();
 
   let question = $state('');
   const kids = $derived(session.user?.effective?.aiStyle === 'kids');
-  const where = $derived(from ? `${bookName} ${chapter}:${from}${to && to !== from ? `–${to}` : ''}` : `${bookName} ${chapter}`);
+  // books are pointed to by chapter title and paragraph (¶), Bibles by chapter and verse
+  const where = $derived(chapterTitle ? (from ? `${chapterTitle} ¶${from}${to && to !== from ? `–${to}` : ''}` : chapterTitle) : from ? `${bookName} ${chapter}:${from}${to && to !== from ? `–${to}` : ''}` : `${bookName} ${chapter}`);
   const result = $derived(ai.result); const error = $derived(ai.error); const busy = $derived(ai.busy);
 
   async function ask(q = '') {
     if (!tr) return;
     const my = ++ai.seq;
     const range = { translationId: tr.id, book, chapter, from: from || pageFrom || 1, to: to || from || pageTo || pageFrom || 1 };
-    const about = `${bookName} ${chapter}:${range.from}${range.to !== range.from ? `–${range.to}` : ''}`;
+    const about = chapterTitle ? `${chapterTitle} ¶${range.from}${range.to !== range.from ? `–${range.to}` : ''}` : `${bookName} ${chapter}:${range.from}${range.to !== range.from ? `–${range.to}` : ''}`;
     ai.busy = true; ai.error = '';
     try {
       const r = await post('/api/ai/explain', { ...range, question: q });

@@ -221,6 +221,23 @@ const MIGRATIONS = [
   `ALTER TABLE bookmarks ADD COLUMN color TEXT;`,
   `ALTER TABLE translations ADD COLUMN kind TEXT NOT NULL DEFAULT 'bible';`,
   `ALTER TABLE translations ADD COLUMN split_version INTEGER NOT NULL DEFAULT 0;`,
+  `CREATE TABLE chapter_docs (
+    translation_id TEXT NOT NULL, book_id TEXT NOT NULL, chapter INTEGER NOT NULL,
+    title TEXT, level INTEGER NOT NULL DEFAULT 0,
+    blocks TEXT NOT NULL, notes TEXT, timings TEXT,
+    PRIMARY KEY (translation_id, book_id, chapter)) WITHOUT ROWID;
+   ALTER TABLE translations ADD COLUMN content_version INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE translations ADD COLUMN author TEXT;
+   ALTER TABLE translations ADD COLUMN cover TEXT;
+   ALTER TABLE translations ADD COLUMN format TEXT;`,
+  // which shelf of the library a book stands on: 'bibles' or 'books' (empty: from its kind)
+  `ALTER TABLE translations ADD COLUMN shelf TEXT;`,
+  // where each reader is in each Bible or book (progress keeps only the last place overall)
+  `CREATE TABLE reading_places (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, translation_id TEXT NOT NULL,
+    book_id TEXT NOT NULL, chapter INTEGER NOT NULL, verse INTEGER NOT NULL DEFAULT 1, updated_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, translation_id)) WITHOUT ROWID;
+   INSERT OR IGNORE INTO reading_places SELECT user_id, translation_id, book_id, chapter, verse, updated_at FROM progress;`,
 ];
 
 db.exec('CREATE TABLE IF NOT EXISTS _migrations (n INTEGER PRIMARY KEY)');

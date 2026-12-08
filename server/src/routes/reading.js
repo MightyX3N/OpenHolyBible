@@ -2,10 +2,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { db, now, getSetting, DATA_DIR } from '../db.js';
 import { requireUser, effective, usageToday, addUsage } from '../auth.js';
-import { listForUser, getTranslation, canRead, booksOf, chapter, describe, rules, saveBooks } from '../services/translations.js';
+import { listForUser, getTranslation, canRead, booksOf, chapter, describe, rules, saveBooks, chapterDocs } from '../services/translations.js';
+import { fromVerses, toVerses } from '../../../shared/content.js';
+import { iso6393 } from 'iso-639-3';
+import { sniffFile, importFile, ACCEPT } from '../services/importers/index.js';
 import { explain, rewrite, aiEnabled, classifyUpload } from '../services/ai.js';
 import { recordingsFor, recordingFile, voicesForTranslation, verseAudio, cachedVerse, audioConfig, queueInfo } from '../services/audio.js';
-import { extractPages, splitBible, splitDocument, samplesForCheck, parseChapterEdit, SPLIT_VERSION } from '../services/pdf.js';
+import { extractPages, splitBible, splitDocument, samplesForCheck, parseChapterEdit, SPLIT_VERSION, readPdfBook } from '../services/pdf.js';
 import { emit } from '../services/webhooks.js';
 import { server } from './accounts.js';
 
@@ -32,7 +35,8 @@ export default async function reading(app) {
     try {
       const verses = await chapter(t, req.params.book, +req.params.ch);
       const book = db.prepare('SELECT name, chapters FROM books WHERE translation_id = ? AND book_id = ?').get(t.id, req.params.book);
-      return { translation: describe(t), book: req.params.book, bookName: book?.name, chapters: book?.chapters, chapter: +req.params.ch, verses };
+      const doc = t.source === 'apibible' ? { blocks: fromVerses(verses), notes: {}, title: null, level: 0 } : (chapterDocs(t.id, req.params.book, +req.params.ch)[0] || { blocks: fromVerses(verses), notes: {} });
+      return { translation: describe(t), book: req.params.book, bookName: book?.name, chapters: book?.chapters, chapter: +req.params.ch, verses, blocks: doc.blocks, notes: doc.notes, title: doc.title, level: doc.level };
     } catch (e) { return reply.code(502).send({ error: e.message }); }
   });
 
@@ -42,15 +46,35 @@ export default async function reading(app) {
     if (t.source === 'apibible') return reply.code(400).send({ error: 'Not available for API translations.' });
     const book = db.prepare('SELECT name, chapters FROM books WHERE translation_id = ? AND book_id = ?').get(t.id, req.params.book);
     if (!book) return reply.code(404).send({ error: 'Not found.' });
-    const rows = db.prepare('SELECT chapter, verse, text, heading, para FROM verses WHERE translation_id = ? AND book_id = ? ORDER BY chapter, verse').all(t.id, req.params.book);
-    const chapters = [];
-    for (const r of rows) {
-      let c = chapters[chapters.length - 1];
-      if (!c || c.chapter !== r.chapter) { c = { chapter: r.chapter, verses: [] }; chapters.push(c); }
-      c.verses.push({ verse: r.verse, text: r.text, heading: r.heading, para: r.para });
-    }
+    const chapters = chapterDocs(t.id, req.params.book);
     reply.header('cache-control', 'private, max-age=300');
     return { book: req.params.book, bookName: book.name, chapters };
+  });
+
+  // pictures and covers of imported books
+  app.get('/api/translations/:id/assets/:name', async (req, reply) => {
+    const own = getTranslation(req.params.id);
+    // the person who uploaded a book sees its pictures while checking it, before it is saved
+    const t = own && own.source === 'upload' && (own.owner_id === req.user.id || req.user.role === 'admin') ? own : readable(req, reply, req.params.id);
+    if (!t) return;
+    const name = path.basename(String(req.params.name));
+    const file = path.join(DATA_DIR, 'books', t.id, name);
+    if (!fs.existsSync(file)) return reply.code(404).send({ error: 'Not found.' });
+    const ext = path.extname(name).toLowerCase();
+    return sendFile(req, reply, file, { '.png': 'image/png', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.avif': 'image/avif' }[ext] || 'image/jpeg');
+  });
+
+  // contents of a book: chapter / section titles with their level (1 = part, 2 = chapter, 3 = section)
+  app.get('/api/translations/:id/toc', async (req, reply) => {
+    const t = readable(req, reply, req.params.id); if (!t) return;
+    if (t.source === 'apibible') return [];
+    const rows = db.prepare(`SELECT d.book_id AS book, d.chapter, d.title, d.level FROM chapter_docs d JOIN books b ON b.translation_id = d.translation_id AND b.book_id = d.book_id
+      WHERE d.translation_id = ? AND d.title IS NOT NULL AND d.title != '' ORDER BY b.ord, d.chapter`).all(t.id);
+    if (rows.length || t.kind !== 'document') return rows;
+    // older uploads: a section's first heading is its title
+    return db.prepare(`SELECT v.book_id AS book, v.chapter, v.heading AS title, 2 AS level FROM verses v JOIN books b ON b.translation_id = v.translation_id AND b.book_id = v.book_id
+      WHERE v.translation_id = ? AND v.heading IS NOT NULL AND v.verse = (SELECT MIN(verse) FROM verses x WHERE x.translation_id = v.translation_id AND x.book_id = v.book_id AND x.chapter = v.chapter)
+      ORDER BY b.ord, v.chapter`).all(t.id);
   });
 
   app.get('/api/translations/:id/search', async (req, reply) => {
@@ -64,11 +88,40 @@ export default async function reading(app) {
   });
 
   // ---------- progress & bookmarks ----------
-  app.get('/api/progress', async (req) => db.prepare('SELECT translation_id AS translationId, book_id AS book, chapter, verse FROM progress WHERE user_id = ?').get(req.user.id) || null);
+  // the last place read; with ?t= the place in that Bible or book
+  app.get('/api/progress', async (req) => (req.query.t
+    ? db.prepare('SELECT translation_id AS translationId, book_id AS book, chapter, verse FROM reading_places WHERE user_id = ? AND translation_id = ?').get(req.user.id, String(req.query.t))
+    : db.prepare('SELECT translation_id AS translationId, book_id AS book, chapter, verse FROM progress WHERE user_id = ?').get(req.user.id)) || null);
+
+  // the library: every Bible and book the reader can open, with where they are in it
+  app.get('/api/library', async (req) => {
+    const places = new Map(db.prepare('SELECT * FROM reading_places WHERE user_id = ?').all(req.user.id).map((r) => [r.translation_id, r]));
+    const kidsIds = new Set(db.prepare("SELECT tg.translation_id FROM translation_groups tg JOIN groups g ON g.id = tg.group_id WHERE g.curated_only = 1 OR g.ai_style = 'kids'").all().map((r) => r.translation_id));
+    const chaptersOf = db.prepare('SELECT book_id, name, chapters FROM books WHERE translation_id = ? ORDER BY ord');
+    const out = [];
+    for (const t of listForUser(req.user)) {
+      if (!t.readable || t.status !== 'ready') continue;
+      const p = places.get(t.id);
+      let place = null;
+      if (p) {
+        // how far in: chapters before this one out of all chapters
+        const bs = chaptersOf.all(t.id); let before = 0; let total = 0; let name = p.book_id;
+        for (const b of bs) { if (b.book_id === p.book_id) { before = total + p.chapter - 1; name = b.name; } total += b.chapters; }
+        const title = t.kind === 'document' ? db.prepare('SELECT title FROM chapter_docs WHERE translation_id = ? AND book_id = ? AND chapter = ?').get(t.id, p.book_id, p.chapter)?.title : null;
+        place = { book: p.book_id, bookName: name, chapter: p.chapter, verse: p.verse, title, percent: total ? Math.round((before / total) * 100) : 0, at: p.updated_at };
+      }
+      out.push({ id: t.id, name: t.name, shortName: t.shortName, language: t.language, languageName: t.languageName, kind: t.kind, shelf: t.shelf,
+        author: t.author, cover: t.cover, coverage: t.coverage, source: t.source, mine: t.source === 'upload' && t.ownerId === req.user.id, kids: kidsIds.has(t.id), place });
+    }
+    return out;
+  });
   app.put('/api/progress', async (req) => {
     const { translationId, book, chapter: ch, verse } = req.body || {};
     db.prepare(`INSERT INTO progress (user_id, translation_id, book_id, chapter, verse, updated_at) VALUES (?, ?, ?, ?, ?, ?)
       ON CONFLICT(user_id) DO UPDATE SET translation_id = excluded.translation_id, book_id = excluded.book_id, chapter = excluded.chapter, verse = excluded.verse, updated_at = excluded.updated_at`)
+      .run(req.user.id, translationId, book, ch, verse || 1, now());
+    db.prepare(`INSERT INTO reading_places (user_id, translation_id, book_id, chapter, verse, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(user_id, translation_id) DO UPDATE SET book_id = excluded.book_id, chapter = excluded.chapter, verse = excluded.verse, updated_at = excluded.updated_at`)
       .run(req.user.id, translationId, book, ch, verse || 1, now());
     return { ok: true };
   });
@@ -190,13 +243,14 @@ export default async function reading(app) {
     if (s.uploads?.enabled === false || !eff.features.pdfUpload || (s.uploads?.who === 'admins' && req.user.role !== 'admin')) return reply.code(403).send({ error: 'PDF upload is turned off for you.' });
     const file = await req.file({ limits: { fileSize: (eff.limits.uploadMb === Infinity ? 2000 : eff.limits.uploadMb) * 1024 * 1024 } });
     if (!file) return reply.code(400).send({ error: 'No file received.' });
-    if (!/pdf$/i.test(file.mimetype) && !/\.pdf$/i.test(file.filename)) return reply.code(400).send({ error: 'Only PDF files can be uploaded.' });
+    const ext = (path.extname(file.filename || '').toLowerCase() || (/pdf$/i.test(file.mimetype) ? '.pdf' : /epub/i.test(file.mimetype) ? '.epub' : ''));
+    if (!ACCEPT.includes(ext)) return reply.code(400).send({ error: 'This kind of file cannot be added. Use a PDF, an EPUB ebook or a Bible file (USFM, USX, OSIS, Zefania).' });
     const dir = path.join(DATA_DIR, 'uploads'); fs.mkdirSync(dir, { recursive: true });
     const id = `up_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-    const dest = path.join(dir, `${id}.pdf`);
+    const dest = path.join(dir, `${id}${ext}`);
     await new Promise((res, rej) => { const w = fs.createWriteStream(dest); file.file.pipe(w); w.on('finish', res); w.on('error', rej); });
     if (file.file.truncated) { fs.rmSync(dest, { force: true }); return reply.code(400).send({ error: `The file is bigger than your limit of ${eff.limits.uploadMb} MB.` }); }
-    const name = file.filename.replace(/\.pdf$/i, '').slice(0, 80);
+    const name = file.filename.replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[_]+/g, ' ').slice(0, 80);
     db.prepare(`INSERT INTO translations (id, source, name, short_name, language, license, status, owner_id, visibility, created_at)
       VALUES (?, 'upload', ?, ?, ?, ?, 'processing', ?, 'private', ?)`).run(id, name, name.slice(0, 12), req.user.language === 'da' ? 'dan' : 'eng',
       JSON.stringify({ label: 'Your upload' }), req.user.id, now());
@@ -216,7 +270,18 @@ export default async function reading(app) {
         || db.prepare('SELECT chapter, verse, text FROM verses WHERE translation_id = ? AND book_id = ? ORDER BY chapter, verse LIMIT 1').get(t.id, b.id);
       if (v) spot.push({ book: b.id, bookName: b.name, chapter: v.chapter || ch, verse: v.verse, text: v.text });
     }
-    return { ...describe(t), progress: p, books, spot, problems: p.problems || [] };
+    const toc = db.prepare(`SELECT d.book_id AS book, d.chapter, d.title, d.level, d.notes, d.blocks FROM chapter_docs d JOIN books b ON b.translation_id = d.translation_id AND b.book_id = d.book_id
+      WHERE d.translation_id = ? ORDER BY b.ord, d.chapter`).all(t.id);
+    const counts = { chapters: toc.length, notes: 0, pictures: 0, parts: 0 };
+    const contents = [];
+    for (const r of toc) {
+      const notes = r.notes ? Object.keys(JSON.parse(r.notes)).length : 0;
+      const pictures = (r.blocks.match(/"t":"img"/g) || []).length;
+      counts.notes += notes; counts.pictures += pictures;
+      if (r.level === 1) counts.parts++;
+      if (t.kind === 'document') contents.push({ book: r.book, chapter: r.chapter, title: r.title, level: r.level || 2, notes, pictures, words: (r.blocks.match(/\S+/g) || []).length });
+    }
+    return { ...describe(t), progress: p, books, spot, problems: p.problems || [], counts, contents };
   });
 
   app.get('/api/uploads/:id/chapter/:book/:ch', async (req, reply) => {
@@ -234,6 +299,9 @@ export default async function reading(app) {
       db.prepare('DELETE FROM verses WHERE translation_id = ? AND book_id = ? AND chapter = ?').run(t.id, req.params.book, +req.params.ch);
       const ins = db.prepare('INSERT INTO verses (translation_id, book_id, chapter, verse, text) VALUES (?, ?, ?, ?, ?)');
       for (const v of content) ins.run(t.id, req.params.book, +req.params.ch, v.number, v.text);
+      // the page shows the chapter's blocks: rebuild them from the corrected verses
+      const vs = db.prepare('SELECT verse, text, heading, para FROM verses WHERE translation_id = ? AND book_id = ? AND chapter = ? ORDER BY verse').all(t.id, req.params.book, +req.params.ch);
+      db.prepare('UPDATE chapter_docs SET blocks = ?, notes = NULL WHERE translation_id = ? AND book_id = ? AND chapter = ?').run(JSON.stringify(fromVerses(vs)), t.id, req.params.book, +req.params.ch);
     })();
     return { ok: true, verses: content.length };
   });
@@ -241,7 +309,9 @@ export default async function reading(app) {
   app.put('/api/uploads/:id', async (req, reply) => {
     const t = getTranslation(req.params.id);
     if (!t || t.source !== 'upload' || (t.owner_id !== req.user.id && req.user.role !== 'admin')) return reply.code(404).send({ error: 'Upload not found.' });
-    const { name, language, visibility, rightsConfirmed, save } = req.body || {};
+    const { name, language, visibility, rightsConfirmed, save, author, shelf } = req.body || {};
+    if (author !== undefined) db.prepare('UPDATE translations SET author = ? WHERE id = ?').run(String(author || '').slice(0, 120) || null, t.id);
+    if (shelf === 'bibles' || shelf === 'books') db.prepare('UPDATE translations SET shelf = ? WHERE id = ?').run(shelf, t.id);
     const s = server();
     const vis = visibility === 'server' && (req.user.role === 'admin' || s.uploads?.visibility === 'server') ? 'server' : 'private';
     db.prepare(`UPDATE translations SET name = COALESCE(?, name), short_name = COALESCE(?, short_name), language = COALESCE(?, language), visibility = ?,
@@ -257,7 +327,7 @@ export default async function reading(app) {
     const t = getTranslation(req.params.id);
     if (!t || t.source !== 'upload' || (t.owner_id !== req.user.id && req.user.role !== 'admin')) return reply.code(404).send({ error: 'Upload not found.' });
     if (t.status === 'processing') return { ok: true };
-    if (!recheckUpload(t.id)) return reply.code(410).send({ error: 'The PDF file of this upload is no longer on the server. Upload it again.' });
+    if (!recheckUpload(t.id)) return reply.code(410).send({ error: 'The file of this upload is no longer on the server. Upload it again.' });
     return { ok: true };
   });
 
@@ -265,7 +335,8 @@ export default async function reading(app) {
     const t = getTranslation(req.params.id);
     if (!t || t.source !== 'upload' || (t.owner_id !== req.user.id && req.user.role !== 'admin')) return reply.code(404).send({ error: 'Upload not found.' });
     db.prepare('DELETE FROM translations WHERE id = ?').run(t.id);
-    fs.rmSync(path.join(DATA_DIR, 'uploads', `${t.id}.pdf`), { force: true });
+    const f = uploadPath(t.id); if (f) fs.rmSync(f, { force: true });
+    fs.rmSync(path.join(DATA_DIR, 'books', t.id), { recursive: true, force: true });
     return { ok: true };
   });
 }
@@ -273,9 +344,16 @@ export default async function reading(app) {
 const uploadState = new Map();
 
 /** Split and check a stored upload again. Returns false when its PDF is gone. */
+/** the stored file of an upload (any of the formats), or null */
+export function uploadPath(id) {
+  const dir = path.join(DATA_DIR, 'uploads');
+  for (const ext of ACCEPT) { const f = path.join(dir, `${id}${ext}`); if (fs.existsSync(f)) return f; }
+  return null;
+}
+
 export function recheckUpload(id) {
-  const file = path.join(DATA_DIR, 'uploads', `${id}.pdf`);
-  if (!fs.existsSync(file)) return false;
+  const file = uploadPath(id);
+  if (!file) return false;
   db.prepare("UPDATE translations SET status = 'processing', error = NULL, ai_check = NULL, ai_check_note = NULL WHERE id = ?").run(id);
   processUpload(id, file);
   return true;
@@ -284,10 +362,10 @@ export function recheckUpload(id) {
 /** At start-up: uploads that were not saved yet (or were cut off by a restart) and were split by an older version are checked again, one at a time. */
 export async function recheckOldUploads() {
   const old = db.prepare("SELECT id FROM translations WHERE source = 'upload' AND split_version < ? AND status IN ('review', 'error', 'processing') ORDER BY created_at DESC").all(SPLIT_VERSION)
-    .filter(({ id }) => fs.existsSync(path.join(DATA_DIR, 'uploads', `${id}.pdf`)));
+    .filter(({ id }) => uploadPath(id));
   // show them all as being checked right away (newest first), so nobody acts on an old result meanwhile
   for (const { id } of old) { db.prepare("UPDATE translations SET status = 'processing', error = NULL, ai_check = NULL, ai_check_note = NULL WHERE id = ?").run(id); uploadState.set(id, { step: 'waiting' }); }
-  for (const { id } of old) await processUpload(id, path.join(DATA_DIR, 'uploads', `${id}.pdf`));
+  for (const { id } of old) await processUpload(id, uploadPath(id));
 }
 /** "Mere Christianity" → "Mere Christianity", long names → their first words or initials, at most 20 characters */
 function shortName(name) {
@@ -298,10 +376,73 @@ function shortName(name) {
   for (const w of words) { if ((out ? `${out} ${w}` : w).length > 20) break; out = out ? `${out} ${w}` : w; }
   return out || n.slice(0, 20);
 }
+/** two-letter or regional language codes ("en-GB", "da") → the three-letter codes used everywhere else ("eng", "dan") */
+function lang3(code) {
+  const c = String(code || '').toLowerCase().split(/[-_]/)[0];
+  if (!c) return null;
+  if (c.length === 3 && iso6393.some((l) => l.iso6393 === c)) return c;
+  return iso6393.find((l) => l.iso6391 === c || l.iso6392B === c)?.iso6393 || null;
+}
+
+/** EPUB and Bible files: their structure is read from the file, nothing is guessed */
+async function processImport(id, file, type, st, read = null) {
+  st.step = 'reading';
+  const r = read || await importFile(file, type);
+  st.step = 'splitting';
+  const t0 = getTranslation(id);
+  // pictures and the cover
+  const dir = path.join(DATA_DIR, 'books', id);
+  fs.rmSync(dir, { recursive: true, force: true });
+  if (r.assets?.length) { fs.mkdirSync(dir, { recursive: true }); for (const a of r.assets) fs.writeFileSync(path.join(dir, a.name), a.data); }
+  const books = r.books.map((b) => ({ id: b.id, name: r.kind === 'document' ? (r.title || t0.name) : b.name, ord: b.ord, chapters: b.chapters }));
+  saveBooks(id, books);
+  const kind = r.kind;
+  const hasOT = books.some((b) => b.id === 'GEN'); const hasNT = books.some((b) => b.id === 'MAT');
+  const title = (r.title || '').replace(/\s+/g, ' ').trim();
+  db.prepare(`UPDATE translations SET kind = ?, format = ?, author = ?, cover = ?, coverage = ?, language = COALESCE(?, language),
+    name = COALESCE(?, name), short_name = COALESCE(?, short_name) WHERE id = ?`).run(kind, r.format, r.author || null, r.cover?.name || null,
+    kind === 'document' ? 'Book' : hasOT && hasNT ? 'Full Bible' : hasNT ? 'New Testament' : hasOT ? 'Old Testament' : `${books.length} books`,
+    lang3(r.language), title ? title.slice(0, 80) : null, title ? shortName(title) : null, id);
+  const problems = [...(r.problems || [])];
+  if (kind === 'bible') {
+    // compare verse counts with a translation already on the server (only to point out where to look; differences can be normal)
+    const ref = db.prepare("SELECT id FROM translations WHERE source = 'helloao' AND status = 'ready' ORDER BY CASE source_id WHEN 'BSB' THEN 0 ELSE 1 END LIMIT 1").get();
+    if (ref) {
+      const cnt = db.prepare('SELECT COUNT(*) AS n FROM verses WHERE translation_id = ? AND book_id = ? AND chapter = ?');
+      const mine = db.prepare('SELECT COUNT(*) AS n FROM verses WHERE translation_id = ? AND book_id = ? AND chapter = ?');
+      for (const b of books) for (const c of b.chapters) {
+        const exp = cnt.get(ref.id, b.id, c.number).n; const got = mine.get(id, b.id, c.number).n;
+        if (exp && Math.abs(exp - got) > 1) problems.push({ book: b.id, message: `${b.name} ${c.number}: the file has ${got} verses, other translations have ${exp}` });
+      }
+    }
+  }
+  st.problems = problems;
+  st.step = 'checking';
+  const chapters = books.flatMap((b) => b.chapters);
+  const notes = chapters.reduce((n, c) => n + Object.keys(c.notes || {}).length, 0);
+  const pics = chapters.reduce((n, c) => n + c.blocks.filter((x) => x.t === 'img').length, 0);
+  const fmt = { pdf: 'a PDF', epub: 'an EPUB ebook', usfm: 'a USFM Bible file', usx: 'a USX Bible file', usfx: 'a USFX Bible file', osis: 'an OSIS Bible file', zefania: 'a Zefania XML Bible file' }[r.format] || 'a file';
+  const structure = kind === 'document'
+    ? `The upload is ${fmt}${title ? ` titled "${title}"` : ''}${r.author ? ` by ${r.author}` : ''} with ${chapters.length} chapters or sections (${chapters.map((c) => c.title).filter(Boolean).slice(0, 12).join('; ')}), ${notes} notes and ${pics} pictures.`
+    : `The upload is ${fmt} with ${books.length} Bible books (${books.slice(0, 8).map((b) => b.name).join(', ')}${books.length > 8 ? ', …' : ''}), ${chapters.length} chapters and verses marked in the file.`;
+  // samples from the body of the book, at a quarter, half and three quarters of all its text
+  // (front and back matter such as imprints and licences say little about what the book is)
+  const all = chapters.map((c) => toVerses(c.blocks).map((v) => v.text).join(' ')).join('\n');
+  const samples = [0.25, 0.5, 0.75].map((f) => { const at = Math.max(0, Math.floor(all.length * f) - 750); return all.slice(at, at + 1500); }).filter((x) => x.trim());
+  let check = { result: 'unclear', note: 'The AI helper is turned off, so the file was not checked.' };
+  if (aiEnabled()) { try { check = await classifyUpload(samples, structure); } catch (e) { check = { result: 'unclear', note: `The AI check failed: ${e.message}` }; } }
+  db.prepare("UPDATE translations SET ai_check = ?, ai_check_note = ?, status = 'review', split_version = ? WHERE id = ?").run(check.result, check.note, SPLIT_VERSION, id);
+  emit('upload.checked', { id, ownerId: t0?.owner_id, result: check.result });
+  st.step = 'done';
+}
+
 async function processUpload(id, file) {
   const st = { step: 'reading', page: 0, pages: 0, ocrPages: 0 };
   uploadState.set(id, st);
   try {
+    const type = await sniffFile(file);
+    if (!type) throw new Error('This file could not be read. Use a PDF, an EPUB ebook or a Bible file (USFM, USX, OSIS, Zefania).');
+    if (type !== 'pdf') return await processImport(id, file, type, st);
     const { pages, ocrPages, pageCount } = await extractPages(file, (i, n, o) => { st.page = i; st.pages = n; st.ocrPages = o; });
     st.step = 'splitting'; st.ocrPages = ocrPages; st.pages = pageCount;
     const text = pages.join('\n');
@@ -309,8 +450,21 @@ async function processUpload(id, file) {
     // if most of the text did not end up in verses, it is not laid out as a Bible: keep all of it as a readable book
     const inVerses = books.reduce((n, b) => n + b.chapters.reduce((m, c) => m + c.content.reduce((k, v) => k + v.text.length, 0), 0), 0);
     const kind = inVerses >= text.replace(/\s+/g, ' ').length * 0.5 ? 'bible' : 'document';
-    if (kind === 'document') { ({ books } = splitDocument(pages, getTranslation(id)?.name || 'Document')); problems = []; }
-    db.prepare('UPDATE translations SET kind = ? WHERE id = ?').run(kind, id);
+    if (kind === 'document') {
+      // a book: read its layout (bookmarks, text sizes, indents) instead of only its text
+      st.step = 'reading'; st.page = 0;
+      const book = await readPdfBook(file, (i, n) => { st.page = i; st.pages = n; }).catch(() => null);
+      st.step = 'splitting';
+      if (book?.chapters.length) {
+        return await processImport(id, file, 'pdf-book', st, {
+          format: 'pdf', kind: 'document', title: book.title, author: book.author, language: null, problems: [],
+          cover: book.cover ? { name: book.cover.name } : null, assets: book.cover ? [book.cover] : [],
+          books: [{ id: 'DOC', name: book.title || getTranslation(id)?.name || 'Document', ord: 1, chapters: book.chapters }],
+        });
+      }
+      ({ books } = splitDocument(pages, getTranslation(id)?.name || 'Document')); problems = [];
+    }
+    db.prepare("UPDATE translations SET kind = ?, format = 'pdf' WHERE id = ?").run(kind, id);
     // compare verse counts with a translation already on the server
     const ref = db.prepare("SELECT id FROM translations WHERE source = 'helloao' AND status = 'ready' ORDER BY CASE source_id WHEN 'BSB' THEN 0 ELSE 1 END LIMIT 1").get();
     if (ref) {

@@ -208,16 +208,18 @@ Return ONLY JSON: {"verses": [{"verse": number, "text": string}]}`;
 }
 
 export async function classifyUpload(samples, structure = '') {
+  // the answer words are plain on purpose: small models read "not_bible" as "not the Bible itself"
   const sys = `You check files uploaded to a Bible reading app. Decide what the text is.
-Return ONLY JSON: {"result": "bible" | "bible_related" | "not_bible" | "unclear", "note": string}
-- "bible": the text itself is Scripture — a Bible translation or part of one (one or more books with chapters and numbered verses), in any language. Old or unusual wording is still Scripture.
-- "bible_related": not Scripture itself, but Christian or Bible-connected writing: theology, apologetics (for example books by C. S. Lewis), devotionals, commentaries, study notes, sermons, hymns, prayer books, catechisms, church history, Christian biographies, children's Bible stories. Talk about God, Christ, faith or the Bible means "bible_related", not "not_bible".
-- "not_bible": unrelated to the Bible and the Christian faith (a recipe or cookbook, a novel with no faith theme, a manual, an invoice). Text that never mentions God, Christ, faith, church or the Bible is "not_bible".
-- "unclear": only when you truly cannot tell what the text is (garbled, empty, or too little text). If you can say what it is, choose one of the others.
+Return ONLY JSON: {"kind": "scripture" | "christian" | "unrelated" | "unclear", "note": string}
+- "scripture": the text itself is the Bible — a Bible translation or part of one (books with chapters and numbered verses), in any language. Old or unusual wording is still scripture.
+- "christian": any writing about God, Christ, faith, the church or the Bible that is not the Bible text itself: theology, philosophy of religion, apologetics (for example books by C. S. Lewis or G. K. Chesterton), devotionals, commentaries, study notes, sermons, hymns, prayer books, catechisms, church history, Christian biographies and allegories (for example The Pilgrim's Progress), children's Bible stories.
+- "unrelated": nothing to do with God or the Christian faith (a recipe or cookbook, a novel with no faith theme, a manual, an invoice).
+- "unclear": only when you truly cannot tell what the text is (garbled, empty, or too little text).
 "note": one short sentence explaining why, in English.`;
   const user = `${structure ? `What the app detected: ${structure}\n\n` : ''}Text samples from the file:\n\n${samples.join('\n\n---\n\n').slice(0, 6000)}`;
   const raw = await chat([{ role: 'system', content: sys }, { role: 'user', content: user }], { json: true, maxTokens: 200 });
   const data = extractJson(raw);
-  const result = ['bible', 'bible_related', 'not_bible', 'unclear'].includes(data.result) ? data.result : 'unclear';
+  const map = { scripture: 'bible', christian: 'bible_related', unrelated: 'not_bible', unclear: 'unclear', bible: 'bible', bible_related: 'bible_related', not_bible: 'not_bible' };
+  const result = map[String(data.kind || data.result || '').toLowerCase()] || 'unclear';
   return { result, note: String(data.note || '').slice(0, 300) };
 }

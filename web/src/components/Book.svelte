@@ -10,8 +10,8 @@
    */
   let {
     chapters = [], target = null, selected = null, playing = null, marks = {}, focus = null,
-    fontSize = 19, serif = true, layout = 'auto', fill = false, label = '', turn = 'curl', lang = 'en', dir = 'ltr', numbers = true,
-    onVerseTap, onBlankTap, onPage, onNeed, onEdge, onSwipeUp,
+    fontSize = 19, serif = true, layout = 'auto', fill = false, label = '', turn = 'curl', lang = 'en', dir = 'ltr', numbers = true, assetBase = '',
+    onVerseTap, onBlankTap, onPage, onNeed, onEdge, onSwipeUp, onNoteTap,
   } = $props();
 
   let host; let stage;
@@ -93,10 +93,14 @@
       built = true;
       return;
     }
-    pages = layoutPages(chapters, { pw: size.w, ph: size.h, fs: fontSize, serif, lang, dir, numbers });
+    pages = layoutPages(chapters, { pw: size.w, ph: size.h, fs: fontSize, serif, lang, dir, numbers, assetBase });
+    if (import.meta.env.DEV || window.__ohbDebug) window.__ohbPages = pages;
     const tgt = target && target.nonce !== lastTargetNonce ? target : null;
-    const ti = tgt ? targetIndex(tgt) : -1;
-    if (ti >= 0) { lastTargetNonce = tgt.nonce; if (two && !built) off = 0; setToPage(ti); }
+    let ti = tgt ? targetIndex(tgt) : -1;
+    if (ti >= 0) { lastTargetNonce = tgt.nonce; pinned = tgt; }
+    // nothing turned since the last jump: stay on the verse jumped to, even if it moved to another page
+    else if (pinned) ti = targetIndex(pinned);
+    if (ti >= 0) { if (two && !built) off = 0; setToPage(ti); }
     else if (anchor?.key) {
       let i = pages.findIndex((p) => p.start?.key === anchor.key && p.start?.part === anchor.part);
       if (i < 0) i = indexOfKey(anchor.key);
@@ -114,6 +118,7 @@
     if (turn === 'scroll') return scrollToKey(tg.key, tg.atEnd);
     const i = targetIndex(tg);
     if (i < 0) return false;
+    pinned = tg;
     if (animate) { showIndex(i); return true; }
     finishAnim();
     setToPage(i); renderStatic(); report();
@@ -294,11 +299,14 @@
     animateTo(done, turn === 'slide' ? 380 : 620, true);
   }
 
+  let pinned = null; // the verse last jumped to, until the reader turns a page
   export function next() {
+    pinned = null;
     if (turn === 'scroll') { flowEl?.scrollBy({ top: flowEl.clientHeight * 0.9, behavior: 'smooth' }); return; }
     turnAnimated(1);
   }
   export function prev() {
+    pinned = null;
     if (turn === 'scroll') { flowEl?.scrollBy({ top: -flowEl.clientHeight * 0.9, behavior: 'smooth' }); return; }
     turnAnimated(-1);
   }
@@ -314,6 +322,7 @@
   /** Bring a verse into view (used while reading aloud). */
   export function showKey(key) {
     if (turn === 'scroll') { scrollToKey(key, false, true); return; }
+    pinned = { key };
     showIndex(indexOfKey(key));
   }
 
@@ -325,7 +334,7 @@
     flowEl.className = 'bk-flow';
     flowEl.style.height = `${size.h}px`;
     const m = metrics(size.w, size.h, fontSize);
-    flowEl.innerHTML = `<div class="bk-page scrollpage" style="width:${size.w}px"><div class="bk-inner flowin" dir="${dir}" style="--fs:${fontSize}px;font-size:${fontSize}px;padding:${m.padTop}px ${m.padX}px 60px;font-family:${serif ? 'var(--serif)' : 'var(--sans)'}">${flowHtml(chapters, numbers)}</div></div>`;
+    flowEl.innerHTML = `<div class="bk-page scrollpage" style="width:${size.w}px"><div class="bk-inner flowin" dir="${dir}" style="--fs:${fontSize}px;font-size:${fontSize}px;padding:${m.padTop}px ${m.padX}px 60px;font-family:${serif ? 'var(--serif)' : 'var(--sans)'}">${flowHtml(chapters, numbers, assetBase)}</div></div>`;
     stage.append(flowEl);
     flowEl.addEventListener('scroll', onScroll, { passive: true });
     applyMarks();
@@ -432,12 +441,27 @@
       const back = st.dirn > 0 ? v > 0.35 : v < -0.35;
       const commit = !back && (fling || progress > 0.33);
       const target = st.slide ? (commit ? 1 : 0) : commit ? (st.dirn > 0 ? 1 : 0) : (st.dirn > 0 ? 0 : 1);
+      if (commit) pinned = null;
       animateTo(target, turn === 'slide' ? 380 : 560, commit);
       return;
     }
     if (d.drag === 'blocked') return;
     if (d.scroll && (Math.abs(dx) > 10 || Math.abs(dy) > 10)) return;
     if (Math.abs(dx) < 10 && Math.abs(dy) < 10 && dt < 700) {
+      // note marks are small: on touch, a tap close to one counts
+      let fnEl = d.target.closest?.('.fn');
+      if (!fnEl && e.pointerType !== 'mouse') {
+        let best = 22;
+        for (const x of host.querySelectorAll('.bk-stage > .bk-spread .fn, .flowin .fn')) {
+          const r = x.getBoundingClientRect(); const dd = Math.hypot(Math.max(r.left - e.clientX, 0, e.clientX - r.right), Math.max(r.top - e.clientY, 0, e.clientY - r.bottom));
+          if (dd < best) { best = dd; fnEl = x; }
+        }
+      }
+      if (fnEl) {
+        const ch = chapters.find((c) => chapterKey(c.bookId, c.chapter) === fnEl.dataset.ck);
+        const note = ch?.notes?.[fnEl.dataset.n];
+        if (note) { host.querySelectorAll('.fn.on').forEach((x) => x.classList.remove('on')); fnEl.classList.add('on'); const r = fnEl.getBoundingClientRect(); onNoteTap?.({ note, bookId: ch.bookId, chapter: ch.chapter, x: r.left + r.width / 2, y: r.top, bottom: r.bottom }); return; }
+      }
       let v = d.target.closest?.('.v');
       if (!v) { const row = d.target.closest?.('.ln, .bk-p'); if (row) v = nearestVerse(row, e.clientX, e.clientY); }
       if (v) { const [b, c, n] = v.dataset.k.split('.'); onVerseTap?.({ key: v.dataset.k, bookId: b, chapter: +c, verse: +n }, e); return; }
@@ -458,7 +482,7 @@
   // ---------- rebuilds ----------
   let lastKey = '';
   $effect(() => {
-    const k = `${chapters.map((c) => `${c.bookId}.${c.chapter}.${c.verses.length}.${c.verses[0]?.text?.length}`).join(',')}|${fontSize}|${serif}|${layout}|${fill}|${turn}|${numbers}`;
+    const k = `${chapters.map((c) => `${c.bookId}.${c.chapter}.${c.verses.length}.${c.verses[0]?.text?.length}.${c.blocks?.length ?? 'v'}`).join(',')}|${fontSize}|${serif}|${layout}|${fill}|${turn}|${numbers}`;
     if (host && k !== lastKey) { lastKey = k; untrack(() => { finishAnim(); build(); }); }
   });
   $effect(() => {
@@ -529,4 +553,31 @@
   :global(.bk-h.flow) { margin: 10px 0 4px; font-size: calc(var(--fs) * .72); }
   :global(.bk-p) { margin: 0 0 .4em; text-indent: 1.2em; }
   :global(.bk-p.first) { text-indent: 0; }
+  /* richer books: formatting, poetry, notes, pictures */
+  :global(.bk-page .v sup.fn), :global(.bk-page sup.fn) { font-family: var(--sans); font-size: 10px; font-weight: 600; font-style: normal; color: var(--accent); margin: 0 1px 0 1px; vertical-align: super; line-height: 0; cursor: pointer; padding: 0 1px; border-radius: 3px; }
+  :global(.bk-page sup.fn:hover), :global(.bk-page sup.fn.on) { background: var(--hl); }
+  :global(.bk-page .sc) { font-size: .8em; text-transform: uppercase; letter-spacing: .04em; }
+  :global(.bk-page .woj) { color: var(--woj, inherit); }
+  :global(.bk-page b) { font-weight: 600; }
+  :global(.bk-inner .ln.d) { font-style: italic; color: var(--muted); }
+  :global(.bk-inner .ln.c) { text-align: center; }
+  :global(.bk-hh) { font-weight: 500; overflow: hidden; }
+  :global(.bk-hh.l1) { text-align: center; }
+  :global(.bk-hr) { text-align: center; color: var(--muted2); letter-spacing: .3em; }
+  :global(.bk-fig) { display: flex; flex-direction: column; align-items: center; overflow: hidden; }
+  :global(.bk-fig img) { display: block; object-fit: contain; border-radius: 2px; }
+  :global(.bk-fig figcaption) { font-style: italic; color: var(--muted); text-align: center; margin-top: 4px; line-height: 1.4; }
+  :global(.bk-hh.flow) { margin: 1.2em 0 .6em; font-size: calc(var(--fs) * 1.35); line-height: 1.2; }
+  :global(.bk-hh.flow.l1) { font-size: calc(var(--fs) * 1.7); }
+  :global(.bk-hr.flow) { margin: .6em 0; }
+  :global(.bk-fig.flow) { margin: .8em 0; }
+  :global(.bk-fig.flow img) { max-width: 100%; height: auto; }
+  :global(.bk-p.q) { text-indent: -1.6em; padding-left: calc(1.6em + .4em); margin: 0; }
+  :global(.bk-p.q2) { padding-left: calc(1.6em + 1.6em); }
+  :global(.bk-p.q3) { padding-left: calc(1.6em + 2.8em); }
+  :global(.bk-p.q4) { padding-left: calc(1.6em + 4em); }
+  :global(.bk-p.d) { text-indent: 0; font-style: italic; color: var(--muted); font-size: .92em; }
+  :global(.bk-p.bq) { text-indent: 0; margin-left: 1.4em; margin-right: .8em; }
+  :global(.bk-p.li) { text-indent: -1.2em; padding-left: 1.4em; }
+  :global(.bk-p.c) { text-indent: 0; text-align: center; }
 </style>

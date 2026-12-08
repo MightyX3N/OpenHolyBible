@@ -1,6 +1,6 @@
 // Page layout for the reader.
-// Lines are measured with a canvas (fast and exact for the loaded fonts) and placed by us, so a whole Bible book
-// can be laid out in one go and chapters run on from page to page like a printed Bible.
+// Lines are measured with a canvas and placed by us, so whole Bible books (or whole ebooks) are laid out at once and
+// text runs on from page to page like a printed book. Input is the shared book format (shared/content.js): blocks of runs.
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 export const keyOf = (b, c, v) => `${b}.${c}.${v}`;
@@ -14,7 +14,7 @@ function measure(font, text) {
   if (w === undefined) {
     ctx ??= document.createElement('canvas').getContext('2d');
     ctx.font = font; w = ctx.measureText(text).width;
-    if (widths.size > 200000) widths.clear();
+    if (widths.size > 300000) widths.clear();
     widths.set(k, w);
   }
   return w;
@@ -30,9 +30,9 @@ export async function fontsReady(fs, serif) {
   const f = fontFamilies(); const body = serif ? f.serif : f.sans;
   try {
     await Promise.all([
-      document.fonts.load(`400 ${fs}px ${body}`), document.fonts.load(`500 ${fs}px ${body}`),
-      document.fonts.load(`600 11px ${f.sans}`), document.fonts.load(`600 ${Math.round(fs * 0.72)}px ${f.sans}`),
-    ]);
+      `400 ${fs}px ${body}`, `500 ${fs}px ${body}`, `italic 400 ${fs}px ${body}`, `600 ${fs}px ${body}`, `italic 600 ${fs}px ${body}`,
+      `600 11px ${f.sans}`, `600 ${Math.round(fs * 0.72)}px ${f.sans}`,
+    ].map((x) => document.fonts.load(x)));
   } catch {}
 }
 
@@ -41,18 +41,20 @@ const NOSPACE = /[฀-໿က-႟ក-៿぀-ヿ㐀-鿿豈-﫿가-힯]/;
 const segmenters = new Map();
 function words(text, lang) {
   const out = [];
+  const lead = /^\s/.test(text);
+  let first = true;
   for (const w of String(text).split(/\s+/)) {
     if (!w) continue;
+    const glueFirst = first && !lead; first = false;
     if (NOSPACE.test(w) && typeof Intl !== 'undefined' && Intl.Segmenter) {
       let seg = segmenters.get(lang);
       if (!seg) { try { seg = new Intl.Segmenter(lang || undefined, { granularity: 'word' }); } catch { seg = new Intl.Segmenter(undefined, { granularity: 'word' }); } segmenters.set(lang, seg); }
       const parts = [];
       for (const s of seg.segment(w)) {
-        // punctuation stays with the word before it
-        if (!s.isWordLike && parts.length) parts[parts.length - 1].t += s.segment; else parts.push({ t: s.segment, glue: true });
+        if (!s.isWordLike && parts.length) parts[parts.length - 1] += s.segment; else parts.push(s.segment);
       }
-      parts.forEach((p, i) => out.push({ t: p.t, glue: i > 0 }));
-    } else out.push({ t: w, glue: false });
+      parts.forEach((p, i) => out.push({ t: p, glue: i > 0 || glueFirst }));
+    } else out.push({ t: w, glue: glueFirst });
   }
   return out;
 }
@@ -65,174 +67,293 @@ export function metrics(pw, ph, fs) {
   return { padX, padTop, padBottom, lh, width: pw - padX * 2 - 2, height: ph - padTop - padBottom };
 }
 
+const runText = (r) => (typeof r === 'string' ? r : r.x || '');
+
+/** Blocks for a chapter that only has verses (older data). */
+export function blocksOf(ch) {
+  if (ch.blocks) return ch.blocks;
+  const blocks = []; let p = null;
+  for (const v of ch.verses || []) {
+    if (v.heading) { blocks.push({ t: 'h', l: 3, c: [v.heading] }); p = null; }
+    if (!p || v.para) { p = { t: 'p', c: [] }; blocks.push(p); }
+    if (p.c.length) p.c.push(' ');
+    p.c.push({ v: v.verse }, v.text);
+  }
+  return blocks;
+}
+
+function styled(f, t) {
+  const x = esc(t);
+  return f === 'i' ? `<i>${x}</i>` : f === 'b' ? `<b>${x}</b>` : f === 'bi' ? `<b><i>${x}</i></b>` : f === 'sc' ? `<span class="sc">${x}</span>` : f === 'woj' ? `<span class="woj">${x}</span>` : f === 'sup' ? `<sup>${x}</sup>` : x;
+}
+
 /**
- * chapters: [{bookId, bookName, chapter, verses:[{verse,text,heading,para}]}] in reading order.
- * Returns pages: [{html, keys:[verse keys in order], start:{key, part}, lines:{chapterKey: count}, first, last}]
+ * chapters: [{bookId, bookName, chapter, title, blocks, notes}] in reading order.
+ * numbers: show verse numbers and "Book N" titles (Bibles). Without numbers (other books) every chapter starts a new page.
+ * Returns pages: [{html, keys, start:{key, part}, lines:{chapterKey: n}, book, chapter}]
  */
-export function layoutPages(chapters, { pw, ph, fs, serif, lang = 'en', dir = 'ltr', numbers = true }) {
+export function layoutPages(chapters, { pw, ph, fs, serif, lang = 'en', dir = 'ltr', numbers = true, assetBase = '' }) {
   const f = fontFamilies();
   const body = serif ? f.serif : f.sans;
-  const fontBody = `400 ${fs}px ${body}`;
+  const m = metrics(pw, ph, fs);
+  const startSide = dir === 'rtl' ? 'right' : 'left';
+  const fontFor = (style, size) => `${/i/.test(style || '') ? 'italic ' : ''}${/b/.test(style || '') ? 600 : 400} ${size}px ${body}`;
   const fontSup = `600 11px ${f.sans}`;
   const hs = Math.round(fs * 0.72);
   const fontHead = `600 ${hs}px ${f.sans}`;
-  const m = metrics(pw, ph, fs);
-  const space = measure(fontBody, ' ');
-  const indent = fs * 1.2;
 
   const pages = [];
   let page = null;
-  let curBook = null;
-  const newPage = () => {
-    page = { parts: [], used: 0, keys: [], start: null, lines: {}, book: curBook };
-    pages.push(page);
-  };
+  let curBook = null; let curCh = null;
+  const newPage = () => { page = { parts: [], used: 0, keys: [], start: null, lines: {}, book: curBook, chapter: curCh }; pages.push(page); };
   const room = () => m.height - page.used;
-  const addKey = (k) => { if (page.keys[page.keys.length - 1] !== k) page.keys.push(k); };
-  const countLine = (ck) => { page.lines[ck] = (page.lines[ck] || 0) + 1; };
+  const addKey = (k) => { if (k && page.keys[page.keys.length - 1] !== k) page.keys.push(k); };
+
+  const wordW = (it, fsz) => {
+    if (it.sup) return measure(fontSup, it.t) + 3;
+    if (it.fn) return measure(fontSup, it.t) + 2;
+    if (it.f === 'sc') return measure(fontFor('', Math.round(fsz * 0.8)), it.t.toUpperCase());
+    return measure(fontFor(it.f, fsz), it.t);
+  };
+  /** wrap styled items into lines; items glued to the one before (verse number + word, note marks) stay together */
+  function wrap(items, firstW, restW, fsz) {
+    const space = measure(fontFor('', fsz), ' ');
+    // join glued items into unbreakable groups
+    const groups = [];
+    for (const it of items) {
+      if (groups.length && (it.glue || it.fn || groups[groups.length - 1].endsWithSup)) groups[groups.length - 1].items.push(it);
+      else groups.push({ items: [it] });
+      groups[groups.length - 1].endsWithSup = !!it.sup;
+    }
+    const gw = (g) => g.items.reduce((s, it) => s + wordW(it, fsz), 0);
+    const lines = []; let line = []; let w = 0;
+    const maxW = () => (lines.length ? restW : firstW);
+    for (const g of groups) {
+      const width = gw(g);
+      const gap = line.length ? space : 0;
+      if (line.length && w + gap + width > maxW()) { lines.push(line); line = []; w = 0; }
+      if (!line.length && width > maxW()) {
+        // one word wider than the line: split it by characters
+        const it = g.items[g.items.length - 1];
+        const head = g.items.slice(0, -1);
+        let rest = it.t;
+        while (rest) {
+          let n = rest.length;
+          const pre = head.reduce((s, x) => s + wordW(x, fsz), 0);
+          while (n > 1 && pre + measure(fontFor(it.f, fsz), rest.slice(0, n)) > maxW()) n--;
+          const piece = { ...it, t: rest.slice(0, n) }; rest = rest.slice(n);
+          const ln = [...head.splice(0), piece];
+          if (rest) lines.push(ln); else { line = ln; w = ln.reduce((s, x) => s + wordW(x, fsz), 0); }
+        }
+        continue;
+      }
+      line.push(...g.items.map((it, i) => (i === 0 ? { ...it, glue: false } : it))); w += gap + width;
+    }
+    if (line.length) lines.push(line);
+    return lines;
+  }
+
+  function lineHtml(line) {
+    let html = ''; let i = 0;
+    while (i < line.length) {
+      const k = line[i].key; let inner = '';
+      let j = i;
+      while (j < line.length && line[j].key === k) {
+        const it = line[j];
+        const sp = j > i && !it.glue && !it.fn ? ' ' : '';
+        if (it.sup) inner += `${sp}<sup>${esc(it.t)}</sup>`;
+        else if (it.fn) inner += `<sup class="fn" data-n="${esc(it.fn)}" data-ck="${it.ck}">${esc(it.t)}</sup>`;
+        else inner += sp + styled(it.f, it.t);
+        j++;
+      }
+      const tail = j < line.length && !line[j].glue && !line[j].fn ? ' ' : '';
+      html += k ? `<span class="v" data-k="${k}">${inner}${tail}</span>` : `<span>${inner}${tail}</span>`;
+      if (k) { addKey(k); if (!page.start) page.start = { key: k, part: line[i].part }; }
+      i = j;
+    }
+    return html;
+  }
 
   const titleSize = (big) => Math.round(fs * (big ? 1.8 : 1.4));
-  const titleH = (big) => Math.round(titleSize(big) * 1.15) + (big ? 14 : 10);
-  const headLines = (text) => {
-    // headings can wrap; letter spacing .04em
-    const ls = hs * 0.04;
-    const out = []; let line = '';
-    for (const w of String(text).split(/\s+/)) {
-      const tryL = line ? `${line} ${w}` : w;
-      if (line && measure(fontHead, tryL) + ls * tryL.length > m.width) { out.push(line); line = w; } else line = tryL;
-    }
-    if (line) out.push(line);
-    return out;
-  };
-  const headLH = Math.round(hs * 1.45);
 
   newPage();
   let prevBook = null;
   for (const ch of chapters) {
     const ck = chapterKey(ch.bookId, ch.chapter);
+    curBook = ch.bookId; curCh = ch.chapter;
     const bookStart = ch.bookId !== prevBook && ch.chapter === 1;
-    // every Bible book starts on a new page
-    curBook = ch.bookId;
-    if (ch.bookId !== prevBook && page.parts.length) newPage();
-    page.book ??= ch.bookId;
+    // a Bible book starts on a new page; in other books every chapter does
+    if ((ch.bookId !== prevBook || !numbers) && page.parts.length) newPage();
+    page.book ??= ch.bookId; page.chapter ??= ch.chapter;
     prevBook = ch.bookId;
+    const countLine = () => { page.lines[ck] = (page.lines[ck] || 0) + 1; };
+    let afterHead = true;
 
-    // chapter title, kept together with at least one line of text (books that are not Bibles: only the book title)
-    let afterTitle = true;
-    if (numbers || bookStart) {
-      const gapBefore = page.parts.length ? Math.round(fs * 0.5) : 0;
-      const th = titleH(bookStart) + gapBefore;
-      if (room() < th + m.lh) newPage();
-      const g = page.parts.length ? gapBefore : 0;
-      page.parts.push(`<div class="bk-title${bookStart ? ' big' : ''}" style="margin-top:${g}px;height:${titleH(bookStart) - (bookStart ? 14 : 10)}px;margin-bottom:${bookStart ? 14 : 10}px;font-size:${titleSize(bookStart)}px" data-ck="${ck}">${esc(ch.bookName)}${numbers ? ` <span>${ch.chapter}</span>` : ''}</div>`);
-      page.used += titleH(bookStart) + g;
-    } else if (page.parts.length) { page.used += Math.round(fs * 0.8); page.parts.push(`<div style="height:${Math.round(fs * 0.8)}px"></div>`); }
-
-    // group verses into paragraphs
-    const paras = [];
-    let para = null;
-    for (const v of ch.verses) {
-      if (v.heading) { paras.push({ heading: v.heading }); para = null; }
-      if (!para || v.para) { para = { verses: [] }; paras.push(para); }
-      para.verses.push(v);
+    // chapter title of a Bible ("Genesis 1"), kept with at least one line of text
+    if (numbers) {
+      const gap = page.parts.length ? Math.round(fs * 0.5) : 0;
+      const th = Math.round(titleSize(bookStart) * 1.15) + (bookStart ? 14 : 10);
+      if (room() < th + gap + m.lh) newPage();
+      const g = page.parts.length ? gap : 0;
+      page.parts.push(`<div class="bk-title${bookStart ? ' big' : ''}" style="margin-top:${g}px;height:${th - (bookStart ? 14 : 10)}px;margin-bottom:${bookStart ? 14 : 10}px;font-size:${titleSize(bookStart)}px" data-ck="${ck}">${esc(ch.bookName)} <span>${ch.chapter}</span></div>`);
+      page.used += th + g;
+      countLine();
     }
 
-    for (const p of paras) {
-      if (p.heading) {
-        const hl = headLines(p.heading);
-        const h = 10 + hl.length * headLH + 4;
-        if (room() < h + m.lh) newPage();
-        const top = page.parts.length ? 10 : 0;
-        page.parts.push(`<div class="bk-h" style="margin-top:${top}px;margin-bottom:4px;line-height:${headLH}px;font-size:${hs}px">${hl.map(esc).join('<br>')}</div>`);
-        page.used += top + hl.length * headLH + 4;
-        afterTitle = true;
+    let key = null; // current verse (or paragraph) key
+    const partOf = {}; // how many lines of each verse are already placed
+    const blocks = blocksOf(ch);
+    for (let bi = 0; bi < blocks.length; bi++) {
+      const b = blocks[bi];
+      if (b.t === 'h') {
+        const lvl = b.l || 3;
+        const txt = (b.c || []).map(runText).join('').trim();
+        if (!txt) continue;
+        const nextIsText = () => m.lh;
+        if (lvl >= 3) {
+          const ls = hs * 0.04; const out = []; let line = '';
+          for (const w of txt.split(/\s+/)) { const t2 = line ? `${line} ${w}` : w; if (line && measure(fontHead, t2) + ls * t2.length > m.width) { out.push(line); line = w; } else line = t2; }
+          if (line) out.push(line);
+          const hl = Math.round(hs * 1.45);
+          if (room() < (page.parts.length ? 10 : 0) + out.length * hl + 4 + nextIsText()) newPage();
+          const t0 = page.parts.length ? 10 : 0;
+          page.parts.push(`<div class="bk-h" style="margin-top:${t0}px;margin-bottom:4px;line-height:${hl}px;font-size:${hs}px">${out.map(esc).join('<br>')}</div>`);
+          page.used += t0 + out.length * hl + 4;
+        } else {
+          const size = Math.round(fs * (lvl === 1 ? 1.7 : 1.35));
+          const font = `500 ${size}px ${body}`; const hl = Math.round(size * 1.2);
+          const out = []; let line = '';
+          for (const w of txt.split(/\s+/)) { const t2 = line ? `${line} ${w}` : w; if (line && measure(font, t2) > m.width) { out.push(line); line = w; } else line = t2; }
+          if (line) out.push(line);
+          const top = Math.round(fs * (lvl === 1 ? 1.4 : 0.8)); const bottom = Math.round(fs * (lvl === 1 ? 1 : 0.6));
+          if (room() < (page.parts.length ? top : 0) + out.length * hl + bottom + nextIsText()) newPage();
+          const t0 = page.parts.length ? top : 0;
+          page.parts.push(`<div class="bk-hh l${lvl}" style="margin-top:${t0}px;margin-bottom:${bottom}px;line-height:${hl}px;font-size:${size}px">${out.map(esc).join('<br>')}</div>`);
+          page.used += t0 + out.length * hl + bottom;
+        }
+        countLine(); afterHead = true;
         continue;
       }
-      // lay the paragraph out in lines
-      let lineItems = []; let lineW = 0; let firstLine = true; let lineCount = 0;
-      const maxW = () => m.width - (firstLine && !afterTitle ? indent : 0);
-      const flushLine = (last) => {
-        if (room() < m.lh) { newPage(); firstLine = false; }
-        // merge consecutive pieces of the same verse
-        let html = '';
-        let i = 0;
-        while (i < lineItems.length) {
-          const k = lineItems[i].key; let txt = ''; let sup = '';
-          let j = i;
-          while (j < lineItems.length && lineItems[j].key === k) { const it = lineItems[j]; if (it.sup) sup = `<sup>${esc(it.sup)}</sup>`; else txt += (txt && !it.glue ? ' ' : '') + esc(it.t); j++; }
-          const nextIsOther = j < lineItems.length;
-          html += `<span class="v" data-k="${k}">${sup}${txt}${nextIsOther ? ' ' : ''}</span>`;
-          addKey(k);
-          if (!page.start) page.start = { key: k, part: lineItems[i].part };
-          i = j;
-        }
-        const ind = firstLine && !afterTitle ? indent : 0;
-        const gapAfter = last ? Math.round(fs * 0.4) : 0;
-        page.parts.push(`<div class="ln" style="height:${m.lh}px;line-height:${m.lh}px${ind ? `;padding-${dir === 'rtl' ? 'right' : 'left'}:${ind}px` : ''}${gapAfter ? `;margin-bottom:${gapAfter}px` : ''}">${html}</div>`);
-        page.used += m.lh + gapAfter;
-        countLine(ck);
-        lineCount++;
-        lineItems = []; lineW = 0; firstLine = false;
-      };
-      for (const v of p.verses) {
-        const k = keyOf(ch.bookId, ch.chapter, v.verse);
-        const supW = numbers ? measure(fontSup, String(v.verse)) + 3 : 0;
-        const ws = words(v.text, lang);
-        let part = 0;
-        let pendingSup = numbers;
-        for (let wi = 0; wi < ws.length; wi++) {
-          const w = ws[wi];
-          let ww = measure(fontBody, w.t);
-          const lead = pendingSup ? supW : 0;
-          const gap = lineItems.length && !w.glue ? space : 0;
-          if (lineItems.length && lineW + gap + lead + ww > maxW()) { flushLine(false); part++; }
-          // a single word wider than the line: split it by characters
-          if (!lineItems.length && lead + ww > maxW()) {
-            let rest = w.t;
-            while (rest) {
-              let n = rest.length;
-              while (n > 1 && (pendingSup ? supW : 0) + measure(fontBody, rest.slice(0, n)) > maxW()) n--;
-              const piece = rest.slice(0, n); rest = rest.slice(n);
-              if (pendingSup) { lineItems.push({ key: k, sup: String(v.verse), part }); pendingSup = false; }
-              lineItems.push({ key: k, t: piece, glue: false, part });
-              lineW = measure(fontBody, piece) + supW;
-              if (rest) { flushLine(false); part++; }
-            }
-            continue;
-          }
-          const g2 = lineItems.length && !w.glue ? space : 0;
-          if (pendingSup) { lineItems.push({ key: k, sup: String(v.verse), part }); lineW += (lineItems.length > 1 ? space : 0) + supW; pendingSup = false; lineItems.push({ key: k, t: w.t, glue: true, part }); lineW += ww; }
-          else { lineItems.push({ key: k, t: w.t, glue: w.glue, part }); lineW += g2 + ww; }
-        }
-        if (!ws.length && numbers) { lineItems.push({ key: k, sup: String(v.verse), part }); lineW += supW; }
+      if (b.t === 'hr') {
+        if (room() < m.lh * 2) newPage();
+        else { page.parts.push(`<div class="bk-hr" style="height:${m.lh}px;line-height:${m.lh}px">⁂</div>`); page.used += m.lh; }
+        afterHead = true; continue;
       }
-      if (lineItems.length) flushLine(true);
-      else page.used += Math.round(fs * 0.4);
-      afterTitle = false;
-      void lineCount;
+      if (b.t === 'img') {
+        const iw0 = b.w || 600; const ih0 = b.h || 400;
+        let w = Math.min(m.width, iw0); let h = Math.round(w * ih0 / iw0);
+        const maxH = Math.round(m.height * 0.8);
+        if (h > maxH) { h = maxH; w = Math.round(h * iw0 / ih0); }
+        const cfs = Math.round(fs * 0.85);
+        const capLines = b.cap ? Math.max(1, Math.ceil(measure(`italic 400 ${cfs}px ${body}`, b.cap) / m.width)) : 0;
+        const capH = capLines * Math.round(cfs * 1.4) + (capLines ? 4 : 0);
+        const total = h + capH;
+        if (room() < total + 10 && page.parts.length) newPage();
+        page.parts.push(`<figure class="bk-fig" style="height:${total}px;margin:0 0 10px"><img src="${esc(assetBase + b.src)}" alt="${esc(b.alt || '')}" style="width:${w}px;height:${h}px">${b.cap ? `<figcaption style="font-size:${cfs}px">${esc(b.cap)}</figcaption>` : ''}</figure>`);
+        page.used += total + 10; countLine();
+        afterHead = false; continue;
+      }
+      if (b.t !== 'p') continue;
+
+      // ---- paragraph ----
+      const s = b.s || '';
+      const poetry = /^q\d/.test(s) ? +s.slice(1) : 0;
+      const fsz = s === 'd' ? Math.round(fs * 0.92) : fs;
+      const lh = s === 'd' ? Math.round(fsz * 1.5) : m.lh;
+      const em = fsz;
+      let firstIndent = 0; let restIndent = 0; let rightIndent = 0;
+      if (poetry) { firstIndent = em * (0.4 + (poetry - 1) * 1.2); restIndent = firstIndent + em * 1.6; }
+      else if (s === 'b') { firstIndent = restIndent = em * 1.4; rightIndent = em * 0.8; }
+      else if (s === 'li') { firstIndent = em * 0.2; restIndent = em * 1.4; }
+      else if (s !== 'd' && s !== 'n' && s !== 'c' && !afterHead) firstIndent = em * 1.2;
+      const items = [];
+      if (s === 'li') items.push({ key, t: '•', f: '', part: 0 });
+      let pendingSup = null;
+      let prevTrail = true; // did the text before end with a space?
+      for (const r of b.c || []) {
+        if (typeof r === 'object' && r.v != null) {
+          key = keyOf(ch.bookId, ch.chapter, r.v); partOf[key] = partOf[key] || 0;
+          if (numbers) pendingSup = String(r.v);
+          prevTrail = true;
+          continue;
+        }
+        if (typeof r === 'object' && r.n != null) {
+          const note = ch.notes?.[r.n];
+          if (note) items.push({ key, t: note.m || '*', fn: r.n, ck, glue: true });
+          continue;
+        }
+        if (typeof r === 'object' && r.br) { items.push({ key, br: true }); continue; }
+        const style = typeof r === 'string' ? (s === 'd' ? 'i' : '') : (r.f || (s === 'd' ? 'i' : ''));
+        const txt = runText(r);
+        const list = words(txt, lang);
+        const joinPrev = !prevTrail && !/^\s/.test(txt);
+        prevTrail = /\s$/.test(txt);
+        list.forEach((w, wi) => {
+          const glue = (wi === 0 ? joinPrev : w.glue) && items.length > 0 && !items[items.length - 1].br;
+          if (pendingSup) { items.push({ key, t: pendingSup, sup: true, glue: false, part: partOf[key] }); pendingSup = null; items.push({ key, t: w.t, f: style, glue: true, part: partOf[key] }); }
+          else items.push({ key, t: w.t, f: style, glue, part: partOf[key] });
+        });
+      }
+      if (pendingSup) items.push({ key, t: pendingSup, sup: true, part: partOf[key] });
+      // explicit line breaks: wrap the pieces separately
+      const pieces = [[]];
+      for (const it of items) { if (it.br) pieces.push([]); else pieces[pieces.length - 1].push(it); }
+      const avail = m.width - rightIndent;
+      const lines = [];
+      pieces.forEach((pc, pi) => { if (pc.length) for (const l of wrap(pc, avail - (pi === 0 ? firstIndent : restIndent), avail - restIndent, fsz)) lines.push({ items: l, first: pi === 0 && !lines.length }); });
+      const nextB = blocks[bi + 1];
+      const gapAfter = poetry ? (nextB && /^q\d/.test(nextB.s || '') ? 0 : Math.round(fs * 0.4)) : s === 'li' ? Math.round(fs * 0.15) : Math.round(fs * 0.4);
+      const cls = s === 'd' ? 'ln d' : s === 'c' ? 'ln c' : poetry ? 'ln q' : 'ln';
+      lines.forEach((ln, li) => {
+        if (room() < lh) newPage();
+        const ind = ln.first ? firstIndent : restIndent;
+        const ga = li === lines.length - 1 ? gapAfter : 0;
+        const html = lineHtml(ln.items);
+        page.parts.push(`<div class="${cls}" style="height:${lh}px;line-height:${lh}px${s === 'd' ? `;font-size:${fsz}px` : ''}${ind ? `;padding-${startSide}:${Math.round(ind)}px` : ''}${ga ? `;margin-bottom:${ga}px` : ''}">${html}</div>`);
+        page.used += lh + ga; countLine();
+        // the next line of a verse is the next "part" of it (to find the same place after a new layout)
+        const seen = new Set();
+        for (const it of ln.items) if (it.key && !seen.has(it.key)) { seen.add(it.key); partOf[it.key] = (partOf[it.key] || 0) + 1; }
+        for (const later of lines.slice(li + 1)) for (const it of later.items) if (it.key && seen.has(it.key)) it.part = partOf[it.key];
+      });
+      afterHead = false;
     }
   }
 
   return pages.filter((pg) => pg.parts.length).map((pg) => ({
-    html: pg.parts.join(''), keys: pg.keys, start: pg.start || { key: pg.keys[0], part: 0 }, lines: pg.lines, book: pg.book,
+    html: pg.parts.join(''), keys: pg.keys, start: pg.start || { key: pg.keys[0], part: 0 }, lines: pg.lines, book: pg.book, chapter: pg.chapter,
     first: pg.keys[0] || null, last: pg.keys[pg.keys.length - 1] || null,
   }));
 }
 
 /** One long flowing text (scroll mode). */
-export function flowHtml(chapters, numbers = true) {
+export function flowHtml(chapters, numbers = true, assetBase = '') {
   let out = ''; let prevBook = null;
   for (const ch of chapters) {
     const ck = chapterKey(ch.bookId, ch.chapter);
     const big = ch.bookId !== prevBook && ch.chapter === 1; prevBook = ch.bookId;
-    if (numbers || big) out += `<div class="bk-title flow${big ? ' big' : ''}" data-ck="${ck}">${esc(ch.bookName)}${numbers ? ` <span>${ch.chapter}</span>` : ''}</div>`;
-    let open = false; let first = true;
-    for (const v of ch.verses) {
-      if (v.heading) { if (open) { out += '</p>'; open = false; } out += `<div class="bk-h flow">${esc(v.heading)}</div>`; first = true; }
-      if (!open || v.para) { if (open) out += '</p>'; out += `<p class="bk-p${first ? ' first' : ''}">`; open = true; first = false; }
-      out += `<span class="v" data-k="${keyOf(ch.bookId, ch.chapter, v.verse)}">${numbers ? `<sup>${v.verse}</sup>` : ''}${esc(v.text)} </span>`;
+    if (numbers) out += `<div class="bk-title flow${big ? ' big' : ''}" data-ck="${ck}">${esc(ch.bookName)} <span>${ch.chapter}</span></div>`;
+    let key = null; let afterHead = true;
+    for (const b of blocksOf(ch)) {
+      if (b.t === 'h') { const t = esc((b.c || []).map(runText).join('')); out += (b.l || 3) >= 3 ? `<div class="bk-h flow">${t}</div>` : `<div class="bk-hh flow l${b.l}">${t}</div>`; afterHead = true; continue; }
+      if (b.t === 'hr') { out += '<div class="bk-hr flow">⁂</div>'; continue; }
+      if (b.t === 'img') { out += `<figure class="bk-fig flow"><img src="${esc(assetBase + b.src)}" alt="${esc(b.alt || '')}">${b.cap ? `<figcaption>${esc(b.cap)}</figcaption>` : ''}</figure>`; continue; }
+      if (b.t !== 'p') continue;
+      const s = b.s || '';
+      const cls = /^q\d/.test(s) ? `bk-p q q${s.slice(1)}` : s === 'd' ? 'bk-p d' : s === 'b' ? 'bk-p bq' : s === 'li' ? 'bk-p li' : s === 'c' ? 'bk-p c' : `bk-p${afterHead || s === 'n' ? ' first' : ''}`;
+      let h = ''; let open = false;
+      const openSpan = () => { if (!open && key) { h += `<span class="v" data-k="${key}">`; open = true; } };
+      for (const r of b.c || []) {
+        if (typeof r === 'object' && r.v != null) { if (open) h += '</span>'; open = false; key = keyOf(ch.bookId, ch.chapter, r.v); openSpan(); if (numbers) h += `<sup>${r.v}</sup>`; continue; }
+        if (typeof r === 'object' && r.n != null) { const n = ch.notes?.[r.n]; if (n) { openSpan(); h += `<sup class="fn" data-n="${esc(r.n)}" data-ck="${ck}">${esc(n.m || '*')}</sup>`; } continue; }
+        if (typeof r === 'object' && r.br) { h += '<br>'; continue; }
+        openSpan();
+        h += styled(typeof r === 'string' ? (s === 'd' ? 'i' : '') : r.f, runText(r));
+      }
+      if (open) h += '</span>';
+      out += `<p class="${cls}">${s === 'li' ? '• ' : ''}${h}</p>`;
+      afterHead = false;
     }
-    if (open) out += '</p>';
   }
   return out;
 }

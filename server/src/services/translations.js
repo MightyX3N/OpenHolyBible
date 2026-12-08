@@ -1,6 +1,7 @@
 import { db, now, json, getSetting } from '../db.js';
 import { addBookNames, BOOK_BY_ID } from '../bible/books.js';
 import { effective } from '../auth.js';
+import { fromHelloao, toVerses, fromVerses } from '../../../shared/content.js';
 
 const HELLOAO = process.env.HELLOAO_URL || 'https://bible.helloao.org';
 const UA = { 'user-agent': 'OpenHolyBible (+https://github.com/MightyX3N/OpenHolyBible)' };
@@ -63,8 +64,16 @@ export async function catalogue() {
 }
 
 const importing = new Map();
+/** Raised when downloaded Bibles should be fetched again to get more of their structure. */
+export const CONTENT_VERSION = 1;
 
-export async function importTranslation(sourceId) {
+/** Bibles downloaded before the rich format: fetch them again in the background, one at a time (reading keeps working meanwhile). */
+export async function upgradeDownloads() {
+  const old = db.prepare("SELECT source_id FROM translations WHERE source = 'helloao' AND status = 'ready' AND content_version < ?").all(CONTENT_VERSION);
+  for (const { source_id } of old) { try { await importTranslation(source_id, { keepReady: true }); } catch {} }
+}
+
+export async function importTranslation(sourceId, { keepReady = false } = {}) {
   const cat = await catalogue();
   const t = cat.find((x) => x.sourceId === sourceId);
   if (!t) throw new Error('This translation is not available or its licence is unclear.');
@@ -72,20 +81,20 @@ export async function importTranslation(sourceId) {
   const coverage = t.books >= 66 ? 'Full Bible' : t.books >= 27 && t.books < 39 ? 'New Testament' : `${t.books} books`;
   db.prepare(`INSERT INTO translations (id, source, source_id, name, short_name, language, language_name, direction, license, license_url, license_notice, status, coverage, created_at)
     VALUES (?, 'helloao', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'downloading', ?, ?)
-    ON CONFLICT(id) DO UPDATE SET status = 'downloading', error = NULL`).run(
+    ON CONFLICT(id) DO UPDATE SET status = ${keepReady ? 'status' : "'downloading'"}, error = NULL`).run(
     t.id, t.sourceId, t.name, t.shortName, t.language, t.languageName, t.direction, JSON.stringify(t.license), t.licenseUrl, t.licenseNotice, coverage, now());
   const p = (async () => {
     try {
-      const res = await fetch(`${HELLOAO}/api/${encodeURIComponent(t.sourceId)}/complete.simple.json`, { headers: UA });
+      const res = await fetch(`${HELLOAO}/api/${encodeURIComponent(t.sourceId)}/complete.json`, { headers: UA });
       if (!res.ok) throw new Error(`Download failed (${res.status})`);
       const data = await res.json();
       saveBooks(t.id, data.books.map((b) => ({
         id: b.id, name: b.commonName || b.name, ord: b.order,
-        chapters: b.chapters.map((c) => ({ number: c.chapter.number, content: c.chapter.content })),
+        chapters: b.chapters.map((c) => ({ number: c.chapter.number, ...fromHelloao(c.chapter), timings: c.thisChapterAudioTimings || null })),
       })));
       const hasOT = data.books.some((b) => b.id === 'GEN'); const hasNT = data.books.some((b) => b.id === 'MAT');
       const cov = hasOT && hasNT ? 'Full Bible' : hasNT ? 'New Testament' : hasOT ? 'Old Testament' : `${data.books.length} books`;
-      db.prepare("UPDATE translations SET status = 'ready', coverage = ? WHERE id = ?").run(cov, t.id);
+      db.prepare("UPDATE translations SET status = 'ready', coverage = ?, content_version = ?, format = 'bible' WHERE id = ?").run(cov, CONTENT_VERSION, t.id);
     } catch (e) {
       db.prepare("UPDATE translations SET status = 'error', error = ? WHERE id = ?").run(String(e.message || e), t.id);
     } finally {
@@ -96,31 +105,54 @@ export async function importTranslation(sourceId) {
   return p;
 }
 
-/** books: [{id, name, ord, chapters:[{number, content:[{type, number, text}|...]}]}] */
+/**
+ * books: [{id, name, ord, chapters:[{number, title?, level?, blocks, notes?, timings?} | {number, content:[{type, number, text}|…]}]}]
+ * The rich text goes to chapter_docs; plain text per verse (or per paragraph, for books) goes to verses for search, the AI and audio.
+ */
 export function saveBooks(translationId, books) {
   const insBook = db.prepare('INSERT OR REPLACE INTO books (translation_id, book_id, name, ord, chapters) VALUES (?, ?, ?, ?, ?)');
   const insVerse = db.prepare('INSERT OR REPLACE INTO verses (translation_id, book_id, chapter, verse, text, heading, para) VALUES (?, ?, ?, ?, ?, ?, ?)');
+  const insDoc = db.prepare('INSERT OR REPLACE INTO chapter_docs (translation_id, book_id, chapter, title, level, blocks, notes, timings) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
   db.transaction(() => {
-    db.prepare('DELETE FROM verses WHERE translation_id = ?').run(translationId);
-    db.prepare('DELETE FROM books WHERE translation_id = ?').run(translationId);
+    for (const tbl of ['verses', 'books', 'chapter_docs']) db.prepare(`DELETE FROM ${tbl} WHERE translation_id = ?`).run(translationId);
     for (const b of books) {
       insBook.run(translationId, b.id, b.name, b.ord, b.chapters.length);
       for (const c of b.chapters) {
-        let heading = null; let para = 0;
-        for (const item of c.content) {
-          if (item.type === 'heading' || item.type === 'hebrew_subtitle') { heading = heading ? `${heading} — ${item.text}` : item.text; continue; }
-          if (item.type === 'line_break') { para = 1; continue; }
-          if (item.type === 'verse') {
-            const text = (Array.isArray(item.text) ? item.text.join(' ') : String(item.text || '')).replace(/\s+/g, ' ').trim();
-            if (!text) continue;
-            insVerse.run(translationId, b.id, c.number, item.number, text, heading, para);
-            heading = null; para = 0;
+        let vs;
+        if (c.blocks) vs = toVerses(c.blocks);
+        else {
+          vs = []; let heading = null; let para = 0;
+          for (const item of c.content) {
+            if (item.type === 'heading' || item.type === 'hebrew_subtitle') { heading = heading ? `${heading} — ${item.text}` : item.text; continue; }
+            if (item.type === 'line_break') { para = 1; continue; }
+            if (item.type === 'verse') {
+              const text = (Array.isArray(item.text) ? item.text.join(' ') : String(item.text || '')).replace(/\s+/g, ' ').trim();
+              if (!text) continue;
+              vs.push({ verse: item.number, text, heading, para }); heading = null; para = 0;
+            }
           }
         }
+        for (const v of vs) insVerse.run(translationId, b.id, c.number, v.verse, v.text, v.heading, v.para ? 1 : 0);
+        const blocks = c.blocks || fromVerses(vs);
+        insDoc.run(translationId, b.id, c.number, c.title || null, c.level || 0, JSON.stringify(blocks), c.notes && Object.keys(c.notes).length ? JSON.stringify(c.notes) : null, c.timings ? JSON.stringify(c.timings) : null);
       }
     }
   })();
-  addBookNames(books.map((b) => ({ book_id: b.id, name: b.name })));
+  addBookNames(books.filter((b) => b.id.length === 3).map((b) => ({ book_id: b.id, name: b.name })));
+}
+
+/** Rich chapters of a book: [{chapter, title, level, blocks, notes}] (made from the verses when an older import has no rich text). */
+export function chapterDocs(translationId, bookId, chapter = null) {
+  const rows = chapter == null
+    ? db.prepare('SELECT chapter, title, level, blocks, notes FROM chapter_docs WHERE translation_id = ? AND book_id = ? ORDER BY chapter').all(translationId, bookId)
+    : db.prepare('SELECT chapter, title, level, blocks, notes FROM chapter_docs WHERE translation_id = ? AND book_id = ? AND chapter = ?').all(translationId, bookId, chapter);
+  if (rows.length) return rows.map((r) => ({ chapter: r.chapter, title: r.title, level: r.level, blocks: JSON.parse(r.blocks), notes: r.notes ? JSON.parse(r.notes) : {} }));
+  const vs = chapter == null
+    ? db.prepare('SELECT chapter, verse, text, heading, para FROM verses WHERE translation_id = ? AND book_id = ? ORDER BY chapter, verse').all(translationId, bookId)
+    : db.prepare('SELECT chapter, verse, text, heading, para FROM verses WHERE translation_id = ? AND book_id = ? AND chapter = ? ORDER BY verse').all(translationId, bookId, chapter);
+  const by = new Map();
+  for (const v of vs) { if (!by.has(v.chapter)) by.set(v.chapter, []); by.get(v.chapter).push(v); }
+  return [...by.entries()].map(([ch, list]) => ({ chapter: ch, title: null, level: 0, blocks: fromVerses(list), notes: {} }));
 }
 
 export function loadBookNamesIntoParser() {
@@ -129,7 +161,10 @@ export function loadBookNamesIntoParser() {
 
 // ---------- access ----------
 export function canRead(user, t) {
-  if (!t || t.status !== 'ready') return false;
+  if (!t) return false;
+  // whoever uploaded a book can look through it before saving it
+  if (t.status === 'review' && t.source === 'upload') return t.owner_id === user.id || user.role === 'admin';
+  if (t.status !== 'ready') return false;
   if (user.role === 'admin') return true;
   if (t.source === 'upload' && t.visibility === 'private' && t.owner_id !== user.id) return false;
   const eff = effective(user);
@@ -161,7 +196,9 @@ export function describe(t) {
     id: t.id, source: t.source, name: t.name, shortName: t.short_name, language: t.language, languageName: t.language_name,
     direction: t.direction, license: licenseOf(t), licenseUrl: t.license_url, licenseNotice: t.license_notice, status: t.status, error: t.error,
     coverage: t.coverage, rules: rules(t), ownerId: t.owner_id, visibility: t.visibility, aiCheck: t.ai_check, aiCheckNote: t.ai_check_note,
-    rightsConfirmed: !!t.rights_confirmed, kind: t.kind || 'bible',
+    rightsConfirmed: !!t.rights_confirmed, kind: t.kind || 'bible', author: t.author || null, format: t.format || null,
+    shelf: t.shelf || ((t.kind || 'bible') === 'document' ? 'books' : 'bibles'),
+    cover: t.cover ? `/api/translations/${encodeURIComponent(t.id)}/assets/${encodeURIComponent(t.cover)}` : null,
   };
 }
 

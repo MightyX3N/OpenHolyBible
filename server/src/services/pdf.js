@@ -74,6 +74,32 @@ export async function extractPages(file, onProgress = () => {}) {
   return { pages, ocrPages, pageCount: doc.numPages };
 }
 
+/**
+ * A PDF that is a book: chapters from its bookmarks, headings from text sizes, paragraphs from indents, italics from fonts.
+ * Also its title, author and a cover made from the first page. Returns null when the pages have no text layer (scans).
+ */
+export async function readPdfBook(file, onProgress = () => {}) {
+  const { readLayout, readOutline, buildBook } = await import('./importers/pdfdoc.js');
+  const { getDocument } = await loadPdfjs();
+  const doc = await getDocument({ data: new Uint8Array(fs.readFileSync(file)), useSystemFonts: true, isEvalSupported: false }).promise;
+  const pages = await readLayout(doc, onProgress);
+  const textPages = pages.filter((p) => p.lines.length > 2).length;
+  if (textPages < pages.length * 0.5) return null;
+  const outline = await readOutline(doc);
+  const { chapters } = buildBook(pages, outline);
+  let info = {}; try { info = (await doc.getMetadata()).info || {}; } catch {}
+  // "Microsoft Word - BibleNIV.doc" and similar are names of the source file, not titles
+  const clean = (x) => { const v = String(x || '').trim(); return !v || /^(microsoft\s+\w+\s*-|untitled|[a-z][a-z0-9+.-]*:)|\.(docx?|indd|pdf|qxd|odt)$/i.test(v) ? null : v; };
+  let cover = null;
+  try {
+    const base = path.join(os.tmpdir(), `ohb-cover-${process.pid}-${Date.now()}`);
+    await run('pdftoppm', ['-f', '1', '-l', '1', '-singlefile', '-jpeg', '-scale-to', '600', file, base]);
+    cover = { name: 'cover.jpg', type: 'image/jpeg', data: fs.readFileSync(`${base}.jpg`) };
+    fs.rmSync(`${base}.jpg`, { force: true });
+  } catch {}
+  return { format: 'pdf', kind: 'document', title: clean(info.Title), author: clean(info.Author), language: null, chapters, outline: outline.length, cover };
+}
+
 /** Small clean-ups of text taken from a PDF layout. */
 export function tidy(t) {
   return t
@@ -86,7 +112,7 @@ export function tidy(t) {
 }
 
 /** Raised whenever the splitting gets better, so uploads checked by an older version are checked again. */
-export const SPLIT_VERSION = 3;
+export const SPLIT_VERSION = 4; // 4: books read from their layout and bookmarks
 
 // verses that many modern translations leave out of the text (they are in footnotes), so a gap there is expected
 const OFTEN_LEFT_OUT = new Set(['MAT.17.21', 'MAT.18.11', 'MAT.23.14', 'MRK.7.16', 'MRK.9.44', 'MRK.9.46', 'MRK.11.26', 'MRK.15.28', 'LUK.17.36',

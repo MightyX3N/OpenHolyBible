@@ -1,10 +1,12 @@
 @import '@fontsource/inter/400.css';
 @import '@fontsource/inter/500.css';
 @import '@fontsource/inter/600.css';
+@import '@fontsource/inter/400-italic.css';
 @import '@fontsource/eb-garamond/400.css';
 @import '@fontsource/eb-garamond/500.css';
 @import '@fontsource/eb-garamond/600.css';
 @import '@fontsource/eb-garamond/400-italic.css';
+@import '@fontsource/eb-garamond/600-italic.css';
 
 :root {
   --ink: #2B2622; --muted: #4A423B; --muted2: #5E554C; --accent: #7A2E24; --accent-dark: #5A1F18; --accent-soft: #F1E2DD;

@@ -5,7 +5,9 @@ A self-hosted Bible reading app for your browser. Run it with Docker on your own
 - **Read like a book** — chapters run on from page to page like a printed Bible; turn pages with a 3D page curl by dragging (mouse or touch), clicking the page edge or the arrow keys, or choose slide / scroll. Full page mode on phones and tablets (only the page; controls and AI behind a handle).
 - **Many translations** — every translation from the [Free Use Bible API](https://bible.helloao.org) whose licence is clear, downloaded to your server so reading works offline. Licensed translations (NIV, ESV, NLT …) through your own [API.Bible](https://scripture.api.bible) key.
 - **AI helper** — explains verses and pages, gives references that are checked against the stored text, “good to know” notes, and can simplify or translate a page (always marked, with a notice that it may not be 100% correct). Works with Ollama (local), any OpenAI-compatible API, or Anthropic.
-- **PDF upload** — add any Bible from a PDF (text or scanned, with OCR); books, chapters and verses are found from the layout. The AI checks whether it is a Bible and warns if it looks like something else, but you decide: a book that is not a Bible is kept whole and reads as a book.
+- **Library** — every Bible and book on bookshelves with their covers, search by title, author or language, and “Continue reading” where you left off in each.
+- **Real books** — chapters, parts, headings, poetry, footnotes (tap the mark), italics and pictures are kept, with a contents panel to jump around.
+- **Add your own** — EPUB ebooks, Bible files (USFM, USX, USFX, OSIS, Zefania XML, also zipped) and PDFs. EPUBs and Bible files keep the structure marked in the file; PDFs are read from their bookmarks, text sizes and indents (scanned pages with OCR). The AI checks whether it is a Bible, a Christian book or something else, but you decide.
 - **Read aloud** — public-domain human recordings where they exist (BSB: Barry Hays, Bob Souer, Jordan Gilbert; KJV), otherwise a natural AI voice (Kokoro). Generated audio is saved and shared, with a storage limit, and admins can pre-generate whole books.
 - **Accounts** — private (invite links and QR codes, profile picker) or public (open sign-up, optional approval). Every profile keeps its own reading place, bookmarks, highlights, notes and settings. Parents can add child profiles with a PIN.
 - **Groups and limits** — limit AI questions, voice minutes and upload size per group, give a group its own shelf (for example a Kids group with kid-friendly AI), or lock a book to a group.
@@ -65,7 +67,7 @@ Bible texts, recordings and voices keep their own licences, and the app shows th
 - Translations come from the Free Use Bible API; only ones with a clear licence are offered, and the rules follow each licence (for example, no AI rewrite or AI voice when a licence forbids changes, and non-commercial texts can't be locked to a group that can be bought).
 - API.Bible texts are only shown through your own key, cached as their terms allow, and never sent to the AI.
 - Human recordings are public domain from OpenBible.com. The Kokoro voice model is Apache 2.0.
-- For PDFs you upload, you are responsible for having the rights.
+- For files you upload, you are responsible for having the rights.
 
 Bundled fonts (EB Garamond, Inter) are under the SIL Open Font License. Other libraries keep their own licences (MIT, Apache 2.0 and similar).
 
