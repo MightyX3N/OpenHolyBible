@@ -8,6 +8,9 @@
   import Login from './pages/Login.svelte';
   import Reader from './pages/Reader.svelte';
   import Library from './pages/Library.svelte';
+  import Search from './pages/Search.svelte';
+  import Bookmarks from './pages/Bookmarks.svelte';
+  import Me from './pages/Me.svelte';
   import Who from './pages/Who.svelte';
   import { t } from './lib/i18n.js';
   import AppWelcome from './pages/AppWelcome.svelte';
@@ -42,23 +45,26 @@
     if (p === '/who') return { c: Who };
     if (p === '/profiles/new') return { c: ProfileNew };
     // an account with several profiles asks who is reading first
-    if (session.user.chooseProfile && p !== '/family' && p !== '/profiles/new') return { redirect: `/who?next=${encodeURIComponent(p === '/' || PUBLIC.includes(p) ? '/read' : p + (location.search || ''))}` };
-    if (p === '/' || PUBLIC.includes(p)) return { redirect: '/read' };
+    if (session.user.chooseProfile && p !== '/family' && p !== '/profiles/new') return { redirect: `/who?next=${encodeURIComponent(p === '/' || PUBLIC.includes(p) ? '/library' : p + (location.search || ''))}` };
+    if (p === '/' || PUBLIC.includes(p)) return { redirect: '/library' };
     if (p === '/read') return { c: Reader };
     if (p === '/library') return { c: Library };
+    if (p === '/search') return { c: Search };
+    if (p === '/bookmarks') return { c: Bookmarks };
+    if (p === '/me') return { c: Me };
     if (p === '/connect' && s.app) return { c: Connect };
     if (p === '/translations') return { c: Translations };
     if (p === '/upload') return { c: Upload };
     if ((m = match('/upload/:id', p))) return { c: Upload, props: { id: m.id } };
     if (p === '/settings') return { c: Settings };
     if (p === '/family') return { c: Family };
-    if (p.startsWith('/admin') && session.user.role !== 'admin') return { redirect: '/read' };
+    if (p.startsWith('/admin') && session.user.role !== 'admin') return { redirect: '/library' };
     if (p === '/admin' || p === '/admin/users') return { c: AdminUsers };
     if (p === '/admin/sources') return { c: AdminSources };
     if (p === '/admin/audio') return { c: AdminAudio };
     if (p === '/admin/groups') return { c: AdminGroups };
     if (p === '/admin/api') return { c: AdminApi };
-    return { redirect: '/read' };
+    return { redirect: '/library' };
   });
   $effect(() => { if (view.redirect) navigate(view.redirect, { replace: true }); });
 </script>

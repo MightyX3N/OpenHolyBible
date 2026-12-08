@@ -78,7 +78,7 @@ Bible texts, recordings and voices keep their own licences, and the app shows th
 - Human recordings are public domain from OpenBible.com. The Kokoro voice model is Apache 2.0.
 - For files you upload, you are responsible for having the rights.
 
-Bundled fonts (EB Garamond, Inter) are under the SIL Open Font License. Other libraries keep their own licences (MIT, Apache 2.0 and similar).
+Bundled fonts (Literata, Inter, EB Garamond) are under the SIL Open Font License. The page curl is [StPageFlip](https://github.com/Nodlik/StPageFlip) (MIT). Other libraries keep their own licences (MIT, Apache 2.0 and similar).
 
 ## Development
 

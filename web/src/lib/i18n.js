@@ -21,7 +21,7 @@ export function t(text, vars) {
   let out;
   if (vars && Number(vars.n) === 1 && (EN_ONE[text] || dict?.[`${text}|one`])) out = (dict && (dict[`${text}|one`] || dict[text])) || EN_ONE[text];
   else out = (dict && dict[text]) || text;
-  if (vars) for (const [k, v] of Object.entries(vars)) out = out.replaceAll(`{${k}}`, v);
+  if (vars) for (const [k, v] of Object.entries(vars)) out = out.split(`{${k}}`).join(v);
   return out;
 }
 

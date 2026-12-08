@@ -60,18 +60,20 @@
 </nav>
 
 <style>
-  .toc { flex: 0 0 300px; min-height: 0; background: var(--paper); border-right: 1px solid var(--line2); padding: 16px 12px; box-sizing: border-box; display: flex; flex-direction: column; gap: 10px; overflow: hidden; }
-  .toc.drawer { position: fixed; z-index: 70; top: 0; bottom: 0; left: 0; width: min(320px, 86vw); box-shadow: 8px 0 30px rgba(0,0,0,.3); padding-top: calc(12px + env(safe-area-inset-top)); }
-  .toc-dim { position: fixed; inset: 0; z-index: 69; background: rgba(20,12,8,.45); }
-  .toc-head { display: flex; align-items: center; justify-content: space-between; }
-  h2 { margin: 0 10px; font: 600 13px var(--sans); letter-spacing: .06em; text-transform: uppercase; color: var(--muted2); }
+  .toc { position: fixed; z-index: 70; top: 0; bottom: 0; left: 0; width: min(360px, 88vw); background: var(--paper); box-shadow: 8px 0 30px rgba(0,0,0,.2);
+    padding: calc(14px + env(safe-area-inset-top)) 12px 14px; box-sizing: border-box; display: flex; flex-direction: column; gap: 8px; overflow: hidden; animation: tin .18s ease-out; }
+  @keyframes tin { from { transform: translateX(-24px); opacity: 0; } }
+  .toc-dim { position: fixed; inset: 0; z-index: 69; background: rgba(0,0,0,.3); }
+  .toc-head { display: flex; align-items: center; justify-content: space-between; padding: 0 0 4px 10px; }
+  .toc-head h2 { margin: 0; font: 700 22px var(--sans); letter-spacing: -.01em; text-transform: none; color: var(--ink); }
+  h2 { margin: 14px 10px 4px; font: 600 12px var(--sans); letter-spacing: .06em; text-transform: uppercase; color: var(--muted2); }
   .toc-list { list-style: none; margin: 0; padding: 0; overflow-y: auto; flex: 1 1 auto; min-height: 0; }
-  .toc-list a { display: block; padding: 8px 10px; border-radius: 6px; text-decoration: none; font-size: 14px; color: var(--ink); line-height: 1.35; }
-  .toc-list a.top { font-weight: 600; }
-  .toc-list a:hover { background: var(--paper2); }
-  .toc-list a[aria-current='true'] { font-weight: 600; color: var(--accent); background: var(--paper2); }
-  .chs { list-style: none; margin: 2px 0 8px; padding: 0 6px 0 16px; display: grid; grid-template-columns: repeat(auto-fill, minmax(40px, 1fr)); gap: 4px; }
-  .chs a { text-align: center; padding: 8px 0; font-weight: 500; border: 1px solid var(--line3); background: var(--field); }
-  .marks { list-style: none; margin: 0; padding: 0 10px; font-size: 14px; display: flex; flex-direction: column; gap: 6px; max-height: 30%; overflow-y: auto; flex: 0 0 auto; }
-  .marks a { color: var(--accent); }
+  .toc-list a { display: block; padding: 10px 10px; border-radius: 10px; text-decoration: none; font-size: 15px; color: var(--ink); line-height: 1.35; }
+  .toc-list a.top { font-weight: 500; }
+  .toc-list a:hover { background: var(--bg); }
+  .toc-list a[aria-current='true'] { font-weight: 600; color: var(--accent); background: var(--accent-soft); }
+  .chs { list-style: none; margin: 4px 0 10px; padding: 0 4px 0 10px; display: grid; grid-template-columns: repeat(auto-fill, minmax(44px, 1fr)); gap: 6px; }
+  .chs a { text-align: center; padding: 10px 0; font-weight: 500; background: var(--bg); }
+  .marks { list-style: none; margin: 0; padding: 0 10px; font-size: 14px; display: flex; flex-direction: column; gap: 8px; max-height: 30%; overflow-y: auto; flex: 0 0 auto; }
+  .marks a { color: var(--accent); text-decoration: none; }
 </style>

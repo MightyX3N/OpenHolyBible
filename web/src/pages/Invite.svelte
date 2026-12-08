@@ -14,7 +14,7 @@
     e.preventDefault(); error = '';
     if (f.password !== f.password2) { error = t('The two passwords are not the same.'); return; }
     busy = true;
-    try { await post(`/api/invites/${encodeURIComponent(code)}/accept`, f); await refresh(); navigate('/read', { replace: true }); }
+    try { await post(`/api/invites/${encodeURIComponent(code)}/accept`, f); await refresh(); navigate('/library', { replace: true }); }
     catch (err) { error = err.message; } finally { busy = false; }
   }
 </script>

@@ -12,7 +12,7 @@
 
   onMount(async () => { try { profiles = await get('/api/account/profiles'); } catch (e) { error = e.message; } });
 
-  const next = () => route.query.get('next') || '/read';
+  const next = () => route.query.get('next') || '/library';
   async function open(p) {
     error = '';
     if (p.hasPin && !p.current) { picked = p; pin = ''; return; }
@@ -84,17 +84,17 @@
 </div>
 
 <style>
-  .who { min-height: 100vh; background: var(--paper); display: flex; justify-content: center; }
+  .who { min-height: 100vh; background: var(--bg); display: flex; justify-content: center; }
   main { width: 100%; max-width: 760px; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; }
   .pick { padding: clamp(40px, 8vh, 80px) 20px 24px; gap: 22px; }
-  h1 { margin: 0; text-align: center; font-family: var(--serif); font-weight: 500; font-size: 34px; }
+  h1 { margin: 0; text-align: center; font: 700 32px/1.15 var(--sans); letter-spacing: -.02em; }
   ul { list-style: none; margin: 0; padding: 0; width: 100%; display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 14px 6px; }
   li > button, li > a { width: 100%; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 6px; background: none; border: 0; color: var(--ink); text-decoration: none; cursor: pointer; font: inherit; border-radius: 14px; }
   li > button:hover .av, li > a:hover .av, li > button:focus-visible .av { box-shadow: 0 0 0 3px var(--paper), 0 0 0 5px var(--ink); }
   strong { font-size: 15px; }
   .sub { font-size: 12px; color: var(--muted2); min-height: 1em; }
-  .av { position: relative; width: 92px; height: 92px; border-radius: 22px; color: #fff; display: flex; align-items: center; justify-content: center; font: 600 39px var(--sans); }
-  .av.dash { background: none; border: 2px dashed #A79A88; color: var(--muted); box-sizing: border-box; }
+  .av { position: relative; width: 92px; height: 92px; border-radius: 50%; color: #fff; display: flex; align-items: center; justify-content: center; font: 600 39px var(--sans); }
+  .av.dash { background: none; border: 2px dashed var(--line); color: var(--muted); box-sizing: border-box; }
   .add { color: var(--muted) !important; }
   .lock { position: absolute; right: -4px; bottom: -4px; width: 30px; height: 30px; border-radius: 50%; background: var(--paper); border: 1.5px solid var(--line); color: var(--muted); display: flex; align-items: center; justify-content: center; }
   .note { margin: 0; text-align: center; font-size: 13px; color: var(--muted2); display: flex; align-items: center; gap: 4px; }
@@ -102,10 +102,10 @@
   .av.big { width: 88px; height: 88px; font-size: 37px; }
   .name { font: 600 20px var(--sans); }
   .dots { display: flex; gap: 16px; padding: 6px 0 10px; }
-  .dots span { width: 16px; height: 16px; border-radius: 50%; border: 2px solid #A79A88; box-sizing: border-box; }
+  .dots span { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--line); box-sizing: border-box; }
   .dots span.on { background: var(--ink); border-color: var(--ink); }
   .keys { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; width: 100%; }
-  .keys button { height: 64px; border-radius: 14px; border: 0; background: var(--field); font: 500 24px var(--sans); color: var(--ink); cursor: pointer; }
+  .keys button { height: 64px; border-radius: 50%; width: 64px; justify-self: center; border: 0; background: var(--paper); box-shadow: var(--shadow); font: 500 24px var(--sans); color: var(--ink); cursor: pointer; }
   .keys button:active { background: var(--paper2); }
   .keys .del { background: transparent; }
   .forgot { margin: auto 0 0; padding-top: 18px; font-size: 14px; color: var(--accent); text-align: center; }

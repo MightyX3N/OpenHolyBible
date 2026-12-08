@@ -14,9 +14,10 @@
   </div>
 </div>
 <style>
-  .dlg-back { position: fixed; inset: 0; background: rgba(20,12,8,.45); z-index: 100; display: flex; align-items: center; justify-content: center; padding: 16px; }
-  .dlg { width: min(560px, 100%); max-height: calc(100dvh - 32px); overflow: auto; background: var(--paper); color: var(--ink); border-radius: 16px; box-shadow: 0 24px 60px rgba(0,0,0,.4); padding: 24px; display: flex; flex-direction: column; gap: 14px; }
+  .dlg-back { position: fixed; inset: 0; background: rgba(0,0,0,.35); z-index: 100; display: flex; align-items: center; justify-content: center; padding: 16px; }
+  .dlg { width: min(560px, 100%); max-height: calc(100dvh - 32px); overflow: auto; background: var(--paper); color: var(--ink); border-radius: 20px; box-shadow: 0 24px 60px rgba(0,0,0,.4); padding: 24px; display: flex; flex-direction: column; gap: 14px; }
   .dlg.wide { width: min(820px, 100%); }
-  h2 { margin: 0; font-family: var(--serif); font-weight: 500; font-size: 28px; }
+  h2 { margin: 0; font: 600 20px/1.25 var(--sans); letter-spacing: -.01em; }
+  @media (max-width: 640px) { .dlg-back { align-items: flex-end; padding: 0; } .dlg { width: 100%; max-height: 88dvh; border-radius: 20px 20px 0 0; padding: 20px 20px calc(20px + env(safe-area-inset-bottom)); } .dlg.wide { width: 100%; } }
   .x { margin-left: auto; width: 44px; height: 44px; border: 0; background: none; color: var(--ink); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; flex: none; }
 </style>

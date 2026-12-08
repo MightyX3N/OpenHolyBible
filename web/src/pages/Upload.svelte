@@ -41,7 +41,7 @@
   }
   async function save() {
     busy = true; error = '';
-    try { await put(`/api/uploads/${id}`, { name, author, shelf, language, visibility, rightsConfirmed: rights, save: true }); navigate('/translations'); }
+    try { await put(`/api/uploads/${id}`, { name, author, shelf, language, visibility, rightsConfirmed: rights, save: true }); navigate('/library'); }
     catch (e) { error = e.message; } finally { busy = false; }
   }
   async function recheck() {
@@ -102,11 +102,31 @@
 
 <div class="app"><Topbar />
   <main class="page-main">
-    <div><h1 class="title">{t('Add a Bible or book')}</h1><p class="sub">{t('Ebooks and Bible files keep their real structure. PDFs are read from their bookmarks and text sizes.')}</p></div>
+    <header><h1 class="title">{t('Add a book')}</h1><p class="sub">{t('Ebooks and Bible files keep their real structure. PDFs are read from their bookmarks and text sizes.')}</p></header>
     {#if error}<p class="error" role="alert">{error}</p>{/if}
 
-    <div class="row" style="align-items:flex-start;gap:24px">
-      {#if id}
+    {#snippet dropzone(big)}
+      <label class="drop" class:big class:over={dragOver} ondragover={(e) => { e.preventDefault(); dragOver = true; }} ondragleave={() => (dragOver = false)} ondrop={drop}>
+        <span class="dicon"><Icon name={busy ? 'spinner' : 'upload'} size={big ? 30 : 22} /></span>
+        <strong>{busy ? t('Uploading…') : big ? t('Drop a file here') : t('Add another file')}</strong>
+        {#if big}<span class="note">{session.status?.app ? t('It stays on this device.') : t('It is kept on this server, only for you until you share it. Max {n} MB for you.', { n: session.user?.effective?.limits?.uploadMb === null || session.user?.role === 'admin' ? '2000' : session.user?.effective?.limits?.uploadMb })}</span>{/if}
+        <span class="btn choose">{t('Choose a file')}</span>
+        <input type="file" accept=".pdf,.epub,.usfm,.sfm,.usx,.xml,.osis,.zip,.txt,application/pdf,application/epub+zip" bind:this={fileInput} onchange={pick} class="sr">
+      </label>
+    {/snippet}
+    {#snippet formats(cols)}
+      <ul class="fmts" class:cols>
+        <li><span class="ext">EPUB</span><strong>{t('Ebooks')}</strong><span class="note">{t('Chapters, headings, footnotes, pictures and the cover come from the file.')}</span></li>
+        <li><span class="ext">USFM · USX · OSIS · Zefania</span><strong>{t('Bible files')}</strong><span class="note">{t('Books, chapters, verses, headings and footnotes are marked in the file, nothing is guessed.')}</span></li>
+        <li><span class="ext">PDF</span><strong>PDF</strong><span class="note">{t("Chapters from the PDF's bookmarks and headings from text sizes. Scanned pages are read with OCR.")}</span></li>
+      </ul>
+    {/snippet}
+
+    {#if !id}
+      {@render dropzone(true)}
+      <section class="fsec"><div class="sec-h"><h2>{t('Files you can add')}</h2></div>{@render formats(true)}</section>
+    {:else}
+      <div class="two">
       <section class="card main">
         {#if !up}
           <p class="note">{t('Loading…')}</p>
@@ -178,23 +198,13 @@
           {/if}
         {/if}
       </section>
-      {/if}
-      <aside class="card side" class:alone={!id}>
-        <label class="drop" class:over={dragOver} ondragover={(e) => { e.preventDefault(); dragOver = true; }} ondragleave={() => (dragOver = false)} ondrop={drop}>
-          <Icon name="upload" size={28} />
-          <strong>{busy ? t('Uploading…') : t('Drop a file or choose one')}</strong>
-          <span class="note">{t('It is kept on this server, only for you until you share it. Max {n} MB for you.', { n: session.user?.effective?.limits?.uploadMb === null || session.user?.role === 'admin' ? '2000' : session.user?.effective?.limits?.uploadMb })}</span>
-          <span class="btn2 choose">{t('Choose file')}</span>
-          <input type="file" accept=".pdf,.epub,.usfm,.sfm,.usx,.xml,.osis,.zip,.txt,application/pdf,application/epub+zip" bind:this={fileInput} onchange={pick} class="sr">
-        </label>
-        <h2 class="h2" style="margin:18px 0 4px">{t('Files you can add')}</h2>
-        <ul class="fmts">
-          <li><span><strong>{t('Ebooks')}</strong><span class="ext">EPUB</span></span><span class="note">{t('Chapters, headings, footnotes, pictures and the cover come from the file.')}</span></li>
-          <li><span><strong>{t('Bible files')}</strong><span class="ext">USFM · USX · OSIS · Zefania</span></span><span class="note">{t('Books, chapters, verses, headings and footnotes are marked in the file, nothing is guessed.')}</span></li>
-          <li><span><strong>PDF</strong><span class="ext">PDF</span></span><span class="note">{t("Chapters from the PDF's bookmarks and headings from text sizes. Scanned pages are read with OCR.")}</span></li>
-        </ul>
-      </aside>
-    </div>
+        <aside class="side">
+          {@render dropzone(false)}
+          <div class="sec-h"><h2 class="h2s">{t('Files you can add')}</h2></div>
+          {@render formats(false)}
+        </aside>
+      </div>
+    {/if}
   </main>
 </div>
 
@@ -216,27 +226,35 @@
 {/if}
 
 <style>
-  .app { min-height: 100vh; display: flex; flex-direction: column; }
-  .main { flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
-  .head { display: flex; gap: 18px; align-items: flex-start; flex-wrap: wrap; }
-  .fields { flex: 1 1 260px; display: flex; flex-direction: column; gap: 10px; }
+  .app { min-height: 100dvh; display: flex; flex-direction: column; }
+  .drop { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 24px; border: 2px dashed var(--line); border-radius: 18px; cursor: pointer; text-align: center; background: var(--paper); transition: border-color .15s, background .15s; }
+  .drop.big { min-height: clamp(260px, 46vh, 520px); gap: 12px; }
+  .drop:hover, .drop:focus-within, .drop.over { border-color: var(--accent); background: var(--accent-soft); }
+  .drop strong { font-size: 17px; } .drop.big strong { font-size: 22px; letter-spacing: -.01em; }
+  .drop .note { max-width: 420px; }
+  .dicon { width: 56px; height: 56px; border-radius: 50%; background: var(--fill); color: var(--accent); display: flex; align-items: center; justify-content: center; }
+  .drop:not(.big) .dicon { width: 44px; height: 44px; }
+  .choose { margin-top: 4px; }
+  .drop:not(.big) .choose { min-height: 40px; padding: 8px 18px; font-size: 14px; }
+  .fsec { display: flex; flex-direction: column; gap: 14px; }
+  .fmts { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+  .fmts.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
+  .fmts li { display: flex; flex-direction: column; gap: 6px; padding: 16px; border-radius: 16px; background: var(--paper); box-shadow: var(--shadow); }
+  .fmts strong { font-size: 15px; }
+  .fmts .ext { align-self: flex-start; font: 600 11px var(--sans); padding: 4px 8px; border-radius: 6px; background: var(--fill); color: var(--muted); letter-spacing: .02em; }
+  .fmts .note { font-size: 13px; line-height: 1.5; }
+  .two { display: grid; grid-template-columns: minmax(0, 1fr) clamp(280px, 26vw, 340px); gap: 24px; align-items: start; }
+  @media (max-width: 1099px) { .two { grid-template-columns: minmax(0, 1fr); } }
+  .side { display: flex; flex-direction: column; gap: 14px; }
+  .h2s { font-size: 17px !important; }
+  .main { min-width: 0; display: flex; flex-direction: column; gap: 18px; padding: 24px; }
+  .head { display: flex; gap: 20px; align-items: flex-start; flex-wrap: wrap; }
+  .fields { flex: 1 1 280px; display: flex; flex-direction: column; gap: 12px; }
   .badges { display: flex; gap: 8px; flex-wrap: wrap; }
-  .h2 { margin: 0 0 8px; font-size: 15px; }
-  .tree { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line3); border-radius: 8px; background: var(--field); overflow: auto; max-height: 420px; }
-  .tree li { display: flex; gap: 8px; padding: 7px 10px; border-bottom: 1px solid var(--paper2); font-size: 14px; }
+  .h2 { margin: 0 0 8px; font-size: 17px; font-weight: 600; }
+  .tree { list-style: none; margin: 0; padding: 0; border-radius: 14px; background: var(--bg); overflow: auto; max-height: min(52vh, 520px); }
+  .tree li { display: flex; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--line3); font-size: 14px; }
   .tree li:last-child { border-bottom: 0; }
   .tree .tt { flex: 1; } .tree .tt.top { font-weight: 600; }
   .tree .meta { font-size: 12px; color: var(--muted2); white-space: nowrap; }
-  .side { flex: 1 1 300px; min-width: 0; background: var(--paper); }
-  .side.alone { flex: 0 1 560px; }
-  .drop.over { border-color: var(--accent); background: var(--accent-soft); }
-  .choose { min-height: 40px; padding: 8px 16px; }
-  .fmts { list-style: none; margin: 0; padding: 0; }
-  .fmts li { display: flex; flex-direction: column; gap: 4px; padding: 10px 0; border-bottom: 1px solid var(--line3); }
-  .fmts li > span:first-child { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  .fmts strong { font-size: 14px; }
-  .fmts .ext { font: 600 11px var(--sans); padding: 3px 6px; border-radius: 4px; background: var(--paper2); color: var(--muted); }
-  .fmts .note { font-size: 13px; line-height: 1.45; }
-  .drop { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 18px; border: 2px dashed #A79A88; border-radius: 10px; cursor: pointer; text-align: center; }
-  .drop:hover, .drop:focus-within { border-color: var(--accent); }
 </style>

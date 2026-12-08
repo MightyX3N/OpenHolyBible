@@ -47,9 +47,9 @@
   $effect(() => { if (progress?.translationId) get(`/api/translations/${encodeURIComponent(progress.translationId)}/books`).then((d) => { bookName = d.books.find((b) => b.id === progress.book)?.name || progress.book; }).catch(() => {}); });
 
   const THEMES = [
-    { id: 'book', name: 'Book', page: '#FBF6EC', ink: '#BDB0A0', edge: '#3A261F' },
-    { id: 'modern', name: 'Modern', page: '#FFFFFF', ink: '#C9CDD3', edge: '#E9ECEF' },
-    { id: 'night', name: 'Night', page: '#24201D', ink: '#6F655B', edge: '#121010' },
+    { id: 'book', name: 'Light', edge: '#EFEDE8', page: '#FFFDF8', ink: '#B9B3AA' },
+    { id: 'modern', name: 'Clean', edge: '#F1F3F5', page: '#FFFFFF', ink: '#C9CDD3' },
+    { id: 'night', name: 'Night', edge: '#121110', page: '#22201D', ink: '#6E675E' },
   ];
   const ANSWER_LANGS = ['', 'en', 'da', 'de', 'nl', 'sv', 'nb', 'fr', 'es', 'pt', 'it', 'pl', 'uk'];
   const ln = langName;
@@ -57,13 +57,13 @@
 
 <div class="app"><Topbar />
   <main class="page-main">
-    <h1 class="title">{t('My settings')}</h1>
+    <h1 class="title">{t('Settings')}</h1>
     {#if error}<p class="error" role="alert">{error}</p>{/if}
     {#if saved}<p class="okbox" role="status">{saved}</p>{/if}
     <div class="cols">
       <div class="col">
         <section class="card"><h2>{t('Reading')}</h2>
-          <div class="row" role="radiogroup" aria-label={t('Theme')}>
+          <div class="themes" role="radiogroup" aria-label={t('Theme')}>
             {#each THEMES as th}
               <label class="theme" class:sel={(s.theme || 'book') === th.id}>
                 <span class="prev" aria-hidden="true" style="background:{th.edge}"><span style="background:{th.page}"><i style="background:{th.ink};width:80%"></i><i style="background:{th.ink};width:90%"></i><i style="background:{th.ink};width:60%"></i></span></span>
@@ -71,8 +71,8 @@
               </label>
             {/each}
           </div>
-          <Seg label={t('Full page mode')} value={s.fullPage || 'touch'} options={[{ value: 'touch', label: t('Phones & tablets') }, { value: 'always', label: t('Always') }, { value: 'never', label: t('Never') }]} onchange={(v) => set({ fullPage: v })} />
-          <p class="note" style="margin-top:-6px">{t("Shows only the page. Tap the middle of the page or swipe up from the handle to get the controls and AI. Esc or the bottom edge works with a keyboard and mouse.")}</p>
+          <Seg label={t('Hide the bars while reading')} value={s.fullPage || 'touch'} options={[{ value: 'touch', label: t('Phones & tablets') }, { value: 'always', label: t('Always') }, { value: 'never', label: t('Never') }]} onchange={(v) => set({ fullPage: v })} />
+          <p class="note" style="margin-top:-6px">{t('Only the page while you read. Tap the page to show the buttons again; with a mouse, move to the top or bottom edge or press Esc.')}</p>
           <Seg label={t('Page turn')} value={s.turn || 'curl'} options={[{ value: 'curl', label: t('3D page curl') }, { value: 'slide', label: t('Slide') }, { value: 'scroll', label: t('Scroll') }]} onchange={(v) => set({ turn: v })} />
           <Seg label={t('Pages side by side')} value={s.pages || 'auto'} options={[{ value: 'auto', label: t('Auto from screen') }, { value: 'one', label: t('One') }, { value: 'two', label: t('Two') }]} onchange={(v) => set({ pages: v })} />
           <label class="field">{t('Text size')}<input type="range" min="14" max="32" value={s.textSize || 19} onchange={(e) => set({ textSize: +e.target.value })} style="accent-color:var(--accent);min-height:32px"></label>
@@ -91,7 +91,7 @@
             <a class="btn" href="/read">{t('Continue reading')}</a></div>
           <label class="field">{t('Default translation')}<select class="input" value={s.defaultTranslation || ''} onchange={(e) => set({ defaultTranslation: e.target.value })}>
             <option value="">{t('The first one available')}</option>{#each translations as x}<option value={x.id}>{x.name}{x.shortName && x.shortName !== x.name ? ` (${x.shortName})` : ''}</option>{/each}</select></label>
-          <div class="row"><button type="button" class="btn2" onclick={() => openMarks('all')}>{t('Bookmarks')}</button><button type="button" class="btn2" onclick={() => openMarks('notes')}>{t('Highlights and notes')}</button>
+          <div class="row"><a class="btn2" href="/bookmarks">{t('Bookmarks')}</a><button type="button" class="btn2" onclick={() => openMarks('notes')}>{t('Highlights and notes')}</button>
             <a class="btn2" href="/api/me/export" download>{t('Export my data')}</a></div>
         </section>
         <section class="card"><h2>{t('AI helper')}</h2>
@@ -156,7 +156,8 @@
   .app { min-height: 100vh; display: flex; flex-direction: column; }
   .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr)); gap: 20px; align-items: start; }
   .col { display: flex; flex-direction: column; gap: 20px; }
-  .theme { flex: 1 1 110px; display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1.5px solid var(--line); border-radius: 10px; cursor: pointer; }
+  .themes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  .theme { min-width: 0; display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1.5px solid var(--line2); border-radius: 14px; cursor: pointer; }
   .theme.sel { border: 2px solid var(--accent); }
   .theme input { accent-color: var(--accent); margin: 0; }
   .prev { height: 64px; border-radius: 6px; padding: 8px; display: flex; }

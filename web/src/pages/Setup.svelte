@@ -97,7 +97,7 @@
       await post('/api/setup', { mode, approval, serverName: serverName || 'OpenHolyBible', language, admin: { ...admin, displayName: admin.displayName || admin.username },
         ai, translations: [...chosen], apiBible, uploads });
       await refresh();
-      navigate('/read', { replace: true });
+      navigate('/library', { replace: true });
     } catch (e) { error = e.message; } finally { busy = false; }
   }
   function back() { error = ''; if (step > 1) step--; }
@@ -239,10 +239,10 @@
 </div>
 
 <style>
-  .wrap { min-height: 100vh; background: var(--leather); padding: 48px 24px; display: flex; align-items: center; justify-content: center; }
-  .card0 { width: 100%; max-width: 980px; background: var(--paper); border-radius: 14px; box-shadow: 0 24px 60px rgba(0,0,0,.35); display: flex; flex-wrap: wrap; overflow: hidden; }
+  .wrap { min-height: 100vh; background: var(--bg); padding: 48px 24px; display: flex; align-items: center; justify-content: center; }
+  .card0 { width: 100%; max-width: 980px; background: var(--paper); border-radius: 14px; box-shadow: var(--shadow); display: flex; flex-wrap: wrap; overflow: hidden; }
   aside { flex: 1 1 220px; background: var(--paper2); padding: 32px 28px; display: flex; flex-direction: column; gap: 28px; border-right: 1px solid var(--line2); }
-  .brand { display: flex; align-items: center; gap: 10px; } .brand span { font-family: var(--serif); font-size: 22px; font-weight: 600; }
+  .brand { display: flex; align-items: center; gap: 10px; } .brand span { font: 700 18px var(--sans); letter-spacing: -.01em; }
   ol { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 14px; font-size: 14px; }
   li { display: flex; gap: 10px; align-items: center; color: var(--muted2); }
   li.on { font-weight: 600; color: var(--ink); } li.done { color: var(--ink); }

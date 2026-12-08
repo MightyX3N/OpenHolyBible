@@ -24,7 +24,7 @@
     try {
       await post('/api/login', usingPicker && picked.isChild ? { username: u, pin: password, remember } : { username: u, password, remember });
       try { localStorage.setItem('ohb:last', u); } catch {}
-      await refresh(); navigate('/read', { replace: true });
+      await refresh(); navigate('/library', { replace: true });
     } catch (err) { error = err.message; } finally { busy = false; }
   }
 </script>

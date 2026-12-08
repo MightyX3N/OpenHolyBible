@@ -125,7 +125,9 @@ export default async function reading(app) {
       .run(req.user.id, translationId, book, ch, verse || 1, now());
     return { ok: true };
   });
-  app.get('/api/bookmarks', async (req) => db.prepare(`SELECT bm.*, b.name AS book_name FROM bookmarks bm LEFT JOIN books b ON b.translation_id = bm.translation_id AND b.book_id = bm.book_id
+  app.get('/api/bookmarks', async (req) => db.prepare(`SELECT bm.*, b.name AS book_name, t.name AS translation_name, t.kind AS translation_kind,
+    (SELECT v.text FROM verses v WHERE v.translation_id = bm.translation_id AND v.book_id = bm.book_id AND v.chapter = bm.chapter AND v.verse = bm.verse) AS text
+    FROM bookmarks bm LEFT JOIN books b ON b.translation_id = bm.translation_id AND b.book_id = bm.book_id LEFT JOIN translations t ON t.id = bm.translation_id
     WHERE user_id = ? ORDER BY created_at DESC`).all(req.user.id));
   app.post('/api/bookmarks', async (req) => {
     const { translationId, book, chapter: ch, verse, note = '', color = null } = req.body || {};

@@ -1,18 +1,15 @@
 <script>
   import { onMount, onDestroy, tick } from 'svelte';
-  import Topbar from '../components/Topbar.svelte';
   import Book from '../components/Book.svelte';
   import AiPanel from '../components/AiPanel.svelte';
   import Player from '../components/Player.svelte';
   import VoicePicker from '../components/VoicePicker.svelte';
-  import BookPicker from '../components/BookPicker.svelte';
   import SearchDialog from '../components/SearchDialog.svelte';
   import Dialog from '../components/Dialog.svelte';
   import Seg from '../components/Seg.svelte';
   import Icon from '../lib/Icon.svelte';
   import NotePop from '../components/NotePop.svelte';
   import TocPanel from '../components/TocPanel.svelte';
-  import Cover from '../components/Cover.svelte';
   import { get, post, put, del } from '../lib/api.js';
   import { session } from '../lib/session.svelte.js';
   import { route } from '../lib/router.svelte.js';
@@ -55,12 +52,15 @@
   // ---- layout ----
   let winW = $state(innerWidth);
   const coarse = matchMedia('(pointer: coarse)').matches;
-  const fpSetting = $derived(settings.fullPage || 'touch');
-  let fullPage = $state(false);
-  let fpInit = false;
-  $effect(() => { if (!fpInit && session.settings) { fpInit = true; fullPage = fpSetting === 'always' || (fpSetting === 'touch' && coarse); } });
-  let controls = $state(false);
-  let aiOpen = $state(!coarse && innerWidth >= 1000);
+  // the bars above and below the page: always there on a computer, and on touch screens they come and go with a tap
+  const barsSetting = $derived(settings.fullPage || 'touch');
+  const autoHide = $derived(barsSetting === 'always' || (barsSetting === 'touch' && coarse));
+  let bars = $state(true);
+  // touch screens: the bars show for a moment when the book opens, then the page has the screen
+  let barsTimer;
+  $effect(() => { if (autoHide && segChapters.length && !barsTimer) barsTimer = setTimeout(() => { if (!tocDrawer && !aiOpen && !showSize && !showSearch && !showMark) bars = false; }, 2500); });
+  let footH = $state(0);
+  let aiOpen = $state(false);
   let aiTab = $state('explain');
   let aiOpenedAt = 0;
   const wide = $derived(winW >= 1000);
@@ -170,10 +170,8 @@
 
   let toc = $state([]);
   async function loadToc() { const id = tr?.id; toc = []; try { const r = await get(`/api/translations/${encodeURIComponent(id)}/toc`); if (tr?.id === id) toc = r; } catch {} }
-  const tocOpen = $derived(settings.toc ?? true);
   let tocDrawer = $state(false);
-  function toggleToc() { if (wide && !fullPage) saveSetting({ toc: !tocOpen }); else tocDrawer = !tocDrawer; }
-  function pickToc(b, c, v) { tocDrawer = false; openAt(b, c, v || null, { animate: true }); }
+  function pickToc(b, c, v) { tocDrawer = false; if (autoHide) bars = false; openAt(b, c, v || null, { animate: true }); }
 
   async function loadMarks() {
     try {
@@ -189,6 +187,7 @@
   function onPage(p) {
     if (!p.bookId) return;
     if (focus && (p.byUser || !p.visibleKeys.some((k) => k.startsWith(`${focus}.`)))) focus = null;
+    if (p.byUser && autoHide) bars = false;
     pos = p;
     // keep the target on the current place (same nonce, so nothing moves): a book that is shown again (full page, rewrite off) opens here
     // (only once the book has used the current target, so a new one that is still waiting for its text is not lost)
@@ -211,14 +210,14 @@
       if (aiTab === 'rewrite') aiTab = 'explain';
       // the tap's own click lands on the backdrop that opens with the sheet; aiOpenedAt lets the backdrop ignore it
       if (session.user?.effective?.features?.aiHelper && session.status?.ai !== false) { if (!aiOpen) aiOpenedAt = Date.now(); aiOpen = true; }
-      if (fullPage) controls = true;
     }
   }
-  function tapBlank() { if (fullPage) controls = !controls; else selected = null; }
+  function tapBlank() { if (selected) selected = null; else if (autoHide) bars = !bars; }
 
   let noteOpen = $state(null);
   function closeNote() { noteOpen = null; document.querySelectorAll('.fn.on').forEach((x) => x.classList.remove('on')); }
   async function jumpTo(r) {
+    if (autoHide) bars = false;
     const target_ = books.find((b) => b.id === r.book) ? tr.id : r.translationId;
     if (target_ !== tr.id) await openTranslation(target_, r.book, r.chapter, r.verse);
     else await openAt(r.book, r.chapter, r.verse);
@@ -303,15 +302,9 @@
     if (e.target.closest?.('input,textarea,select,[contenteditable]') || document.querySelector('.dlg-back')) return;
     if (e.key === 'ArrowRight') { e.preventDefault(); bookRef?.next(); }
     else if (e.key === 'ArrowLeft') { e.preventDefault(); bookRef?.prev(); }
-    else if (e.key === 'Escape' && fullPage) controls = !controls;
+    else if (e.key === 'Escape' && autoHide) bars = !bars;
   }
-  function onMove(e) { if (fullPage && !controls && !coarse && e.clientY >= innerHeight - 8) controls = true; }
-  let sheetY = null;
-  function sheetDown(e) { sheetY = e.clientY; }
-  function sheetUp(e) { if (sheetY != null && e.clientY - sheetY > 50) controls = false; sheetY = null; }
-  let handleY = null;
-  function handleDown(e) { handleY = e.clientY; }
-  function handleUp(e) { if (handleY != null && handleY - e.clientY > 30) controls = true; handleY = null; }
+  function onMove(e) { if (autoHide && !bars && !coarse && (e.clientY <= 8 || e.clientY >= innerHeight - 8)) bars = true; }
 
   onMount(async () => {
     addEventListener('resize', onResize);
@@ -330,13 +323,11 @@
     loading = false;
   });
   function onResize() { winW = innerWidth; }
-  onDestroy(() => { removeEventListener('resize', onResize); clearTimeout(saveTimer); });
+  onDestroy(() => { removeEventListener('resize', onResize); clearTimeout(saveTimer); clearTimeout(barsTimer); });
 
   // books that are not Bibles are labelled by their section heading
   // in a book (not a Bible) a chapter is named by its title
   const docTitle = (bk, ch) => { const c = chapterData(bk, ch); return c?.title || toc.find((e) => e.book === bk && e.chapter === ch)?.title || c?.verses.find((v) => v.heading)?.heading || t('Section {n}', { n: ch }); };
-  // phones reading a book (not a Bible) get a slim bar with the contents button and where they are
-  const phoneBookHead = $derived(tr?.kind === 'document' && winW < 640);
   // "Book II · 3. The Shocking Alternative": the part the chapter is in, then the chapter
   const chapterPath = $derived.by(() => {
     if (!book) return '';
@@ -355,27 +346,8 @@
 
 <svelte:window onkeydown={onKey} onmousemove={onMove} />
 
-{#snippet trSelect(id)}
-  <a href="/library" class="bookchip" {id}>
-    <Cover title={tr?.name || ''} src={tr?.cover} w={26} h={36} />
-    <span class="bc-t"><span class="bc-n">{tr?.name}</span> <span class="bc-c">· {t('change book')}</span></span>
-  </a>
-{/snippet}
-
-{#snippet tools(compact)}
-  <button type="button" class="iconbtn" aria-label={t('Text size')} onclick={() => (showSize = true)}><Icon name="size" /></button>
-  <button type="button" class="iconbtn" aria-label={t('Bookmark')} aria-pressed={markedHere} onclick={openMark}><Icon name="bookmark" /></button>
-  {#if tr?.source !== 'apibible'}<button type="button" class="iconbtn" aria-label={t('Search')} onclick={() => (showSearch = true)}><Icon name="search" /></button>{/if}
-  {#if audioOptions?.enabled && (audioOptions.recordings.length || audioOptions.voices.length)}
-    <button type="button" class="tb" aria-pressed={playerOn} onclick={() => (playerOn ? (playerOn = false) : listen())}><Icon name="headphones" size={18} />{t('Listen')}</button>
-  {/if}
-  {#if session.user?.effective?.features?.aiHelper && session.status?.ai !== false}
-    <button type="button" class="tb" aria-pressed={aiOpen} onclick={() => (aiOpen = !aiOpen)}><Icon name="spark" size={18} />{t('AI helper')}</button>
-  {/if}
-{/snippet}
-
-{#snippet tocPanel(drawer)}
-  <TocPanel {books} {toc} isDoc={tr?.kind === 'document'} bookId={book} chapter={chapterN} bookmarks={allMarks} {nameOf} {drawer}
+{#snippet tocPanel()}
+  <TocPanel {books} {toc} isDoc={tr?.kind === 'document'} bookId={book} chapter={chapterN} bookmarks={allMarks} {nameOf} drawer={true}
     onPick={pickToc} onClose={() => (tocDrawer = false)} />
 {/snippet}
 
@@ -383,7 +355,7 @@
   <AiPanel {tr} book={selected?.bookId || book} bookName={selected ? nameOf(selected.bookId) : bookName} chapter={selected?.chapter || chapterN}
     chapterTitle={tr?.kind === 'document' ? docTitle(selected?.bookId || book, selected?.chapter || chapterN) : null} from={selected?.verse} to={selected?.verse}
     pageFrom={pos.firstVerse} pageTo={pos.lastVerse} selKey={selected?.key} ai={aiState} {mode} bind:tab={aiTab}
-    rewriteOn={!!rewrite} onClose={mode !== 'aside' ? () => (aiOpen = false) : undefined} onJump={(r) => { jumpTo(r); if (!wide) aiOpen = false; }}
+    rewriteOn={!!rewrite} onClose={() => (aiOpen = false)} onJump={(r) => { jumpTo(r); if (!wide) aiOpen = false; }}
     onRewrite={(r) => { rewrite = r ? { ...r, bookId: book, chapter: chapterN } : null; }} />
 {/snippet}
 
@@ -401,99 +373,60 @@
           lang={trLang} dir={tr.direction || 'ltr'} numbers={tr.kind !== 'document'} assetBase={assetBase} label={t('AI version')} onVerseTap={tapVerse} /></div>
     {:else if rewrite}
       <Book bind:this={bookRef} chapters={rwAi} target={{ key: `${rewrite.bookId}.${rewrite.chapter}.${pos.firstVerse}`, nonce: `rwr${rewrite.bookId}${rewrite.chapter}` }} selected={selected?.key} {fontSize} {serif}
-        layout={settings.pages || 'auto'} {fill} turn={turnMode} lang={trLang} dir={tr.direction || 'ltr'} numbers={tr.kind !== 'document'} assetBase={assetBase} label={t('AI version')} onVerseTap={tapVerse} onBlankTap={tapBlank} {onEdge} {onPage}
-        onSwipeUp={() => fullPage && (controls = true)} />
+        layout={settings.pages || 'auto'} {fill} turn={turnMode} lang={trLang} dir={tr.direction || 'ltr'} numbers={tr.kind !== 'document'} assetBase={assetBase} label={t('AI version')} onVerseTap={tapVerse} onBlankTap={tapBlank} {onEdge} {onPage} />
     {:else}
       <Book bind:this={bookRef} chapters={segChapters} {target} {focus} selected={selected?.key} playing={playingKey} {marks} {fontSize} {serif}
-        layout={settings.pages || 'auto'} {fill} turn={turnMode} lang={trLang} dir={tr.direction || 'ltr'} numbers={tr.kind !== 'document'} assetBase={assetBase} label={chapterLabel} onVerseTap={tapVerse} onBlankTap={tapBlank} onNoteTap={(n) => (noteOpen = n)} {onNeed} {onEdge} {onPage}
-        onSwipeUp={() => fullPage && (controls = true)} />
+        layout={settings.pages || 'auto'} {fill} turn={turnMode} lang={trLang} dir={tr.direction || 'ltr'} numbers={tr.kind !== 'document'} assetBase={assetBase} label={chapterLabel} onVerseTap={tapVerse} onBlankTap={tapBlank} onNoteTap={(n) => (noteOpen = n)} {onNeed} {onEdge} {onPage} />
     {/if}
   </div>
 {/snippet}
 
-{#if !fullPage}
-  <div class="reader">
-    <Topbar />
-    <div class="toolbar">
-      {#if tr}
-      <button type="button" class="tb toc-btn" aria-pressed={wide ? tocOpen : tocDrawer} onclick={toggleToc}><Icon name="list" size={18} />{t('Contents')}</button>
-      <button type="button" class="iconbtn" aria-label={t('Previous chapter')} onclick={prevChapter}><Icon name="prev" /></button>
-      <button type="button" class="input tsel pick" onclick={() => (tr?.kind === 'document' ? toggleToc() : (showBooks = true))} aria-label={t('Book and chapter')}>{chapterLabel} ▾</button>
-      {@render trSelect('tr-normal')}
-      <button type="button" class="iconbtn" aria-label={t('Next chapter')} onclick={() => nextChapter()}><Icon name="next" /></button>
-      <span class="right">
-        {@render tools(false)}
-        <button type="button" class="tb" onclick={() => { fullPage = true; controls = false; }}><Icon name="expand" size={18} />{t('Full page')}</button>
-      </span>
+<div class="reader" class:overlay={autoHide} class:hidden={autoHide && !bars} class:phone={!wide}>
+  <header class="rtop">
+    <a class="iconbtn" href="/library" aria-label={t('Library')}><Icon name="prev" size={22} stroke={2} /></a>
+    <button type="button" class="where" onclick={() => (tocDrawer = true)} aria-label={t('Contents')}>
+      <b>{tr?.kind === 'document' ? chapterPath || tr?.name : chapterLabel}</b><span>{tr?.name || ''}</span>
+    </button>
+    <button type="button" class="iconbtn" aria-label={t('Bookmark')} aria-pressed={markedHere} onclick={openMark}><Icon name="bookmark" size={22} /></button>
+  </header>
+
+  <div class="mid">
+    <section class="stage" aria-label={t('Book')}>
+      {#if error}<p class="error" role="alert" style="margin:auto">{error}</p>{/if}
+      {#if tr && segChapters.length}{@render books_(!wide)}{/if}
+      {#if loading}<p class="note" style="margin:auto">{downloading ? t('Downloading your translations…') : t('Loading…')}</p>{/if}
+    </section>
+    {#if aiOpen && tr && wide}<aside class="aside">{@render ai('aside')}</aside>{/if}
+  </div>
+
+  {#if playerOn && source && tr && playCh}
+    <div class="playwrap" style="bottom:{autoHide && !bars ? 0 : footH}px">
+      <Player {tr} book={playCh.bookId} bookName={playCh.bookName} chapter={playCh.chapter} verses={playVerses} options={audioOptions} bind:source bind:autoTurn bind:speed startVerse={playStart} variant="bar"
+        autostart={true} onVerse={onVerseAudio} {onChapterEnd} onVoiceClick={() => (showVoices = true)} onClose={() => (playerOn = false)} />
+    </div>
+  {/if}
+  <footer class="rbot" bind:clientHeight={footH}>
+    {#if pos.pages}
+      <div class="prog"><span class="pl">{tr?.kind === 'document' ? '' : bookName}</span><span class="pbar"><i style="width:{Math.min(100, (pos.page / pos.pages) * 100)}%"></i></span><span class="pr">{t('Page {a} of {b}', { a: pos.page, b: pos.pages })}</span></div>
+    {/if}
+    <div class="acts">
+      <button type="button" class="act" onclick={() => (tocDrawer = true)}><Icon name="list" size={24} />{t('Contents')}</button>
+      <button type="button" class="act" onclick={() => (showSize = true)}><Icon name="size" size={24} />{t('Text')}</button>
+      {#if tr?.source !== 'apibible'}<button type="button" class="act" onclick={() => (showSearch = true)}><Icon name="search" size={24} />{t('Search')}</button>{/if}
+      {#if audioOptions?.enabled && (audioOptions.recordings.length || audioOptions.voices.length)}
+        <button type="button" class="act" aria-pressed={playerOn} onclick={() => (playerOn ? (playerOn = false) : listen())}><Icon name="headphones" size={24} />{t('Listen')}</button>
+      {/if}
+      {#if session.user?.effective?.features?.aiHelper && session.status?.ai !== false}
+        <button type="button" class="act ai-b" aria-pressed={aiOpen} onclick={() => (aiOpen = !aiOpen)}><Icon name="spark" size={24} />{t('Ask AI')}</button>
       {/if}
     </div>
-    <div class="content">
-      {#if tr && wide && tocOpen}{@render tocPanel(false)}{/if}
-      <section class="stage" aria-label={t('Book')}>
-        {#if error}<p class="error" role="alert" style="margin:auto">{error}</p>{/if}
-        {#if tr && segChapters.length}{@render books_(false)}{/if}
-        {#if loading}<p class="hint" style="margin:auto">{downloading ? t('Downloading your translations…') : t('Loading…')}</p>{:else if segChapters.length}
-          <p class="hint"><Icon name="hand" size={18} />{coarse ? t('Swipe to turn the page · tap a verse to ask the AI') : t('Drag the page or click its edge to turn · arrow keys work too · click a verse to ask the AI')}</p>{/if}
-      </section>
-      {#if aiOpen && tr && wide}<aside class="aside">{@render ai('aside')}</aside>{/if}
-    </div>
-    {#if playerOn && source && tr && playCh}
-      <Player {tr} book={playCh.bookId} bookName={playCh.bookName} chapter={playCh.chapter} verses={playVerses} options={audioOptions} bind:source bind:autoTurn bind:speed startVerse={playStart} variant="bar"
-          autostart={true} onVerse={onVerseAudio} {onChapterEnd} onVoiceClick={() => (showVoices = true)} onClose={() => (playerOn = false)} />
-    {/if}
-    {#if aiOpen && tr && !wide}<div class="dim" role="presentation" onclick={() => { if (Date.now() - aiOpenedAt > 450) aiOpen = false; }}></div><div class="sheetwrap">{@render ai('sheet')}</div>{/if}
-  </div>
-{:else}
-  <div class="fp" class:open={controls} class:withhead={phoneBookHead}>
-    {#if phoneBookHead}
-      <header class="bookhead">
-        <button type="button" class="iconbtn" aria-label={t('Contents')} onclick={() => (tocDrawer = true)}><Icon name="list" /></button>
-        <span class="bh-t"><strong>{tr.name}</strong><span>{chapterPath}</span></span>
-      </header>
-    {/if}
-    {#if error}<p class="error" role="alert" style="position:absolute;top:16px;left:16px;right:16px;z-index:5">{error}</p>{/if}
-    {#if tr && segChapters.length}{@render books_(true)}{/if}
-    {#if !controls}
-      <button type="button" class="handle" aria-label={t('Show controls and AI')} onclick={() => (controls = true)} onpointerdown={handleDown} onpointerup={handleUp}>
-        <Icon name="up" size={18} stroke={2} /><span aria-hidden="true"></span></button>
-    {/if}
-    {#if playerOn && source && tr && playCh}
-      <div class="miniwrap" class:raised={controls}>
-        <Player {tr} book={playCh.bookId} bookName={playCh.bookName} chapter={playCh.chapter} verses={playVerses} options={audioOptions} bind:source bind:autoTurn bind:speed startVerse={playStart} variant="mini"
-          autostart={true} onVerse={onVerseAudio} {onChapterEnd} onVoiceClick={() => (showVoices = true)} onClose={() => (playerOn = false)} />
-      </div>
-    {/if}
-    {#if controls && aiOpen && tr && !wide}
-      <div class="dim" role="presentation" onclick={() => { if (Date.now() - aiOpenedAt > 450) aiOpen = false; }}></div>
-      <div class="sheetwrap fpsheet">{@render ai('sheet')}</div>
-    {:else if controls}
-      {#if aiOpen && tr && wide}<div class="floatai">{@render ai('float')}</div>{/if}
-      <section class="controls" aria-label={t('Controls')} onpointerdown={sheetDown} onpointerup={sheetUp}>
-        <button type="button" class="grabbtn" aria-label={t('Hide controls')} onclick={() => (controls = false)}><span aria-hidden="true"></span></button>
-        <div class="crow">
-          <a href="/translations" class="iconbtn" aria-label={t('Library')}><Icon name="prev" /></a>
-          <button type="button" class="iconbtn" aria-label={t('Contents')} aria-pressed={tocDrawer} onclick={() => { tocDrawer = true; controls = false; }}><Icon name="list" /></button>
-          <button type="button" class="input tsel pick" onclick={() => { if (tr?.kind === 'document') { tocDrawer = true; controls = false; } else showBooks = true; }} aria-label={t('Book and chapter')}>{chapterLabel} ▾</button>
-          {@render trSelect('tr-fp')}
-          <span class="right">
-            {@render tools(true)}
-            <a href="/settings" class="iconbtn" aria-label={t('Settings')}><Icon name="settings" /></a>
-            <button type="button" class="btn2 solid" onclick={() => { fullPage = false; controls = false; }}>{t('Exit full page')}</button>
-          </span>
-        </div>
-        {#if bookObj}
-          <div class="prog"><span>{t('{book} {n} of {total}', { book: bookName, n: chapterN, total: bookObj.chapters })}</span>
-            <div class="pbar" aria-hidden="true"><span style="width:{(chapterN / bookObj.chapters) * 100}%"></span></div><span>{t('Swipe down to hide')}</span></div>
-        {/if}
-      </section>
-    {/if}
-  </div>
-{/if}
+  </footer>
+</div>
+{#if aiOpen && tr && !wide}<div class="dim" role="presentation" onclick={() => { if (Date.now() - aiOpenedAt > 450) aiOpen = false; }}></div><div class="sheetwrap">{@render ai('sheet')}</div>{/if}
 
-{#if tocDrawer && tr && (!wide || fullPage)}{@render tocPanel(true)}{/if}
+{#if tocDrawer && tr}{@render tocPanel()}{/if}
 {#if noteOpen}<NotePop note={noteOpen.note} x={noteOpen.x} y={noteOpen.y} bottom={noteOpen.bottom} onClose={closeNote}
   onGo={(p) => { closeNote(); jumpTo({ book: p.book, chapter: p.chapter, verse: p.verse, translationId: tr.id }); }} />{/if}
-{#if showBooks}<BookPicker {books} {book} chapter={chapterN} onClose={() => (showBooks = false)} onPick={(b, c) => { showBooks = false; openAt(b, c); }} />{/if}
 {#if showSearch && tr}<SearchDialog {tr} onClose={() => (showSearch = false)} onPick={(r) => { showSearch = false; jumpTo({ ...r, translationId: tr.id }); }} />{/if}
 {#if showVoices && audioOptions}
   <VoicePicker {tr} options={audioOptions} {source} preferHuman={settings.preferHuman !== false} onClose={() => (showVoices = false)}
@@ -521,51 +454,45 @@
 {/if}
 
 <style>
-  .reader { min-height: 100dvh; height: 100dvh; display: flex; flex-direction: column; background: var(--bg); }
-  .toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px var(--pad); background: var(--paper2); border-bottom: 1px solid var(--line2); }
-  .right { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; }
-  :global(.tsel) { width: auto; max-width: 300px; font-weight: 500; padding: 10px 12px; }
-  .pick { cursor: pointer; text-align: left; min-width: 110px; }
-  .bookchip { display: inline-flex; align-items: center; gap: 10px; padding: 4px 12px 4px 4px; min-height: 44px; box-sizing: border-box; border-radius: 8px; border: 1.5px solid var(--line); background: var(--field); text-decoration: none; color: var(--ink); min-width: 0; max-width: min(420px, 100%); }
-  .bc-t { font: 500 14px var(--sans); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-  .bc-c { color: var(--muted2); }
-  :global(.tb) { display: inline-flex; align-items: center; gap: 8px; font: 500 14px var(--sans); padding: 0 14px; min-height: 44px; border-radius: 8px; border: 1.5px solid var(--line); background: var(--field); color: var(--ink); cursor: pointer; text-decoration: none; }
-  :global(.tb[aria-pressed='true']) { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
-  .content { flex: 1; min-height: 0; display: flex; }
-  .reader > :global(*) { flex-shrink: 0; }
-  .reader > .content { flex-shrink: 1; }
-  .stage { flex: 1; min-width: 0; overflow: hidden; background: var(--wood); padding: clamp(10px, 2vw, 24px); display: flex; flex-direction: column; align-items: center; gap: 10px; }
-  .aside { flex: 0 0 clamp(320px, 28vw, 380px); min-height: 0; }
-  .hint { margin: 0; display: flex; align-items: center; gap: 8px; font-size: 13px; color: #E2D3B8; text-align: center; }
-  :root[data-theme='modern'] .hint { color: var(--muted); }
+  .reader { position: fixed; inset: 0; display: flex; flex-direction: column; background: var(--wood); overflow: hidden; }
+  .rtop { flex: none; display: flex; align-items: center; gap: 8px; padding: calc(8px + env(safe-area-inset-top)) 12px 8px; background: var(--page); border-bottom: 1px solid var(--line2); z-index: 20; transition: transform .22s ease, opacity .22s; }
+  .rtop .iconbtn { color: var(--ink); }
+  .where { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; background: none; border: 0; color: var(--ink); cursor: pointer; padding: 2px 8px; border-radius: 10px; line-height: 1.25; }
+  .where:hover { background: var(--bg); }
+  .where b { font: 600 15px var(--sans); max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .where span { font-size: 12px; color: var(--muted2); max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mid { flex: 1; min-height: 0; display: flex; }
+  .stage { flex: 1; min-width: 0; overflow: hidden; display: flex; flex-direction: column; align-items: center; padding: clamp(12px, 2.4vw, 32px); gap: 10px; }
+  .aside { flex: 0 0 clamp(340px, 28vw, 400px); min-height: 0; position: relative; z-index: 25; }
+  .reader.overlay .aside :global(.ai.aside) { padding-top: calc(18px + env(safe-area-inset-top)); }
+  .rbot { flex: none; background: var(--page); border-top: 1px solid var(--line2); padding: 10px 18px calc(12px + env(safe-area-inset-bottom)); z-index: 20; transition: transform .22s ease, opacity .22s; box-shadow: 0 -8px 20px -14px rgba(0,0,0,.18); }
+  .prog { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--muted2); margin: 0 auto 8px; max-width: 760px; }
+  .pl { max-width: 30%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pbar { flex: 1; height: 4px; border-radius: 9px; background: var(--fill); overflow: hidden; }
+  .pbar i { display: block; height: 100%; background: var(--accent); border-radius: 9px; transition: width .3s; }
+  .pr { white-space: nowrap; }
+  .acts { display: flex; justify-content: space-between; max-width: 560px; margin: 0 auto; }
+  .act { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 4px; min-height: 50px; padding: 4px 2px; border: 0; background: none; color: var(--ink); font: 500 11px var(--sans); cursor: pointer; border-radius: 12px; white-space: nowrap; }
+  .act:hover { background: var(--bg); }
+  .act[aria-pressed='true'] { color: var(--accent); }
+  .ai-b { color: var(--accent); }
+  .playwrap { position: absolute; left: 0; right: 0; z-index: 19; transition: bottom .22s ease; }
+  /* touch screens: the page fills the screen and the bars lie over it */
+  .reader.overlay .rtop { position: absolute; top: 0; left: 0; right: 0; }
+  .reader.overlay .rbot { position: absolute; bottom: 0; left: 0; right: 0; }
+  .reader.overlay .stage { padding: calc(6px + env(safe-area-inset-top)) 6px calc(6px + env(safe-area-inset-bottom)); }
+  .reader.hidden .rtop { transform: translateY(-100%); opacity: 0; pointer-events: none; }
+  .reader.hidden .rbot { transform: translateY(100%); opacity: 0; pointer-events: none; }
+  .reader.phone:not(.overlay) .stage { padding: 6px; }
   .books { flex: 1; min-height: 0; width: 100%; display: flex; }
   .books.split { gap: 12px; }
   .half { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-  .lab { margin: 0 0 6px; display: flex; gap: 8px; align-items: center; justify-content: center; font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: #E2D3B8; }
+  .lab { margin: 0 0 6px; display: flex; gap: 8px; align-items: center; justify-content: center; font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted2); }
   .ai-v :global(.bk-page) { background: var(--page-edge); }
-  .aibanner { margin: 0; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; justify-content: center; font-size: 13px; color: #E2D3B8; }
+  .aibanner { margin: 0; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; justify-content: center; font-size: 13px; color: var(--muted); }
   .sheetwrap { position: fixed; left: 0; right: 0; bottom: 0; z-index: 40; }
-  .fp { position: fixed; inset: 0; overflow: hidden; background: var(--wood); display: flex; flex-direction: column; padding: 10px 10px 58px; }
-  .fp.withhead { padding-top: 0; }
-  .bookhead { display: flex; align-items: center; gap: 8px; padding: 10px 12px calc(10px) 12px; margin: 0 -10px 10px; padding-top: calc(10px + env(safe-area-inset-top)); background: var(--paper2); border-bottom: 1px solid var(--line2); color: var(--ink); }
-  .bh-t { flex: 1; min-width: 0; font-size: 13px; line-height: 1.3; }
-  .bh-t strong { display: block; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .bh-t span { color: var(--muted2); display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .handle { position: absolute; left: 50%; bottom: 8px; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 22px 8px; min-height: 44px; min-width: 88px; border: 0; border-radius: 99px; background: rgba(20,12,8,.45); color: #EADFC9; cursor: pointer; touch-action: none; z-index: 10; }
-  .handle span { width: 40px; height: 4px; border-radius: 99px; background: #EADFC9; }
-  .miniwrap { position: absolute; left: 12px; right: 12px; bottom: 62px; z-index: 15; max-width: 560px; margin: 0 auto; }
-  .miniwrap.raised { bottom: 150px; }
-  .controls { position: absolute; left: 0; right: 0; bottom: 0; z-index: 30; background: var(--paper); border-radius: 18px 18px 0 0; box-shadow: 0 -10px 30px rgba(0,0,0,.3); padding: 8px var(--pad) 18px; display: flex; flex-direction: column; gap: 10px; touch-action: none; }
-  .grabbtn { align-self: center; min-width: 88px; min-height: 28px; border: 0; background: none; cursor: pointer; display: flex; justify-content: center; align-items: center; }
-  .grabbtn span { width: 44px; height: 5px; border-radius: 99px; background: var(--line); }
-  .crow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-  .prog { display: flex; align-items: center; gap: 12px; font-size: 12px; color: var(--muted); }
-  .pbar { flex: 1; height: 4px; border-radius: 99px; background: var(--line3); } .pbar span { display: block; height: 4px; border-radius: 99px; background: var(--accent); }
-  .floatai { position: absolute; top: 16px; right: 16px; bottom: 170px; width: min(380px, calc(100% - 32px)); z-index: 35; }
-  .fpsheet { z-index: 45; }
-  .dim { position: fixed; inset: 0; background: rgba(20,12,8,.35); z-index: 39; }
-  .swatch { min-height: 44px; padding: 0 14px; border-radius: 8px; border: 1.5px solid var(--line); background: var(--field); color: var(--ink); cursor: pointer; font: 500 14px var(--sans); }
+  .dim { position: fixed; inset: 0; background: rgba(0,0,0,.3); z-index: 39; }
+  .swatch { min-height: 44px; padding: 0 14px; border-radius: 999px; border: 1.5px solid var(--line); background: var(--field); color: var(--ink); cursor: pointer; font: 500 14px var(--sans); }
   .swatch[data-c='yellow'] { background: #F3DFA8; color: #2B2622; } .swatch[data-c='green'] { background: #BEE0BE; color: #2B2622; } .swatch[data-c='blue'] { background: #BED2EC; color: #2B2622; }
   .swatch[aria-pressed='true'] { outline: 3px solid var(--accent); outline-offset: 1px; }
-  @media (max-width: 640px) { .right :global(.tb) { padding: 0 10px; } .toolbar { gap: 8px; } }
 </style>

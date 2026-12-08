@@ -38,7 +38,7 @@
   .wrap { min-height: 100vh; background: var(--paper); display: flex; justify-content: center; }
   main { width: 100%; max-width: 520px; padding: clamp(40px, 8vh, 72px) 22px 26px; box-sizing: border-box; display: flex; flex-direction: column; gap: 18px; }
   .hello { display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center; }
-  h1 { margin: 0; font-family: var(--serif); font-weight: 500; font-size: 34px; line-height: 1.1; }
+  h1 { margin: 0; font: 700 32px/1.15 var(--sans); letter-spacing: -.02em; }
   .hello p { margin: 0; font-size: 14px; line-height: 1.5; color: var(--muted2); }
   h2 { margin: 10px 0 0; font-size: 15px; font-weight: 600; }
   .choice { display: flex; gap: 14px; align-items: flex-start; padding: 16px; border-radius: 12px; background: var(--field); border: 1.5px solid var(--line); color: var(--ink); text-align: left; font: inherit; cursor: pointer; }

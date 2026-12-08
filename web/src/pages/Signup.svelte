@@ -12,7 +12,7 @@
     busy = true;
     try {
       const r = await post('/api/signup', f);
-      if (r.pending) pending = true; else { await refresh(); navigate('/read'); }
+      if (r.pending) pending = true; else { await refresh(); navigate('/library'); }
     } catch (err) { error = err.message; } finally { busy = false; }
   }
 </script>

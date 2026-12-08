@@ -127,15 +127,15 @@
 
 <style>
   .wrap { min-height: 100vh; background: var(--paper); display: flex; align-items: flex-start; justify-content: center; }
-  .wrap.dark { background: var(--leather); align-items: center; padding: 32px; box-sizing: border-box; }
+  .wrap.dark { background: var(--bg); align-items: center; padding: 32px; box-sizing: border-box; }
   .card { width: 100%; max-width: 520px; background: var(--paper); display: flex; flex-direction: column; }
-  .dark .card { border-radius: 14px; box-shadow: 0 24px 60px rgba(0,0,0,.35); overflow: hidden; }
+  .dark .card { border-radius: 20px; box-shadow: var(--shadow); overflow: hidden; }
   .card.two { max-width: 860px; flex-direction: row; flex-wrap: wrap; }
   .main { flex: 1 1 360px; padding: 36px 40px; box-sizing: border-box; display: flex; flex-direction: column; gap: 18px; }
   .wrap:not(.dark) .main { padding: 48px 22px 18px; }
-  .brand { display: flex; align-items: center; gap: 10px; } .brand span { font-family: var(--serif); font-size: 22px; font-weight: 600; }
+  .brand { display: flex; align-items: center; gap: 10px; } .brand span { font: 700 18px var(--sans); letter-spacing: -.01em; }
   .mid { display: flex; flex-direction: column; align-items: center; text-align: center; }
-  h1 { margin: 0; font-family: var(--serif); font-weight: 500; font-size: 34px; line-height: 1.15; }
+  h1 { margin: 0; font: 700 32px/1.15 var(--sans); letter-spacing: -.02em; }
   .sub { margin: 8px 0 0; font-size: 14px; line-height: 1.5; color: var(--muted2); }
   .col { display: flex; flex-direction: column; gap: 14px; }
   .found { display: flex; gap: 12px; align-items: center; padding: 12px 14px; border-radius: 10px; background: var(--ok-bg); color: var(--ok); font-size: 14px; line-height: 1.4; }

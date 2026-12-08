@@ -9,6 +9,8 @@ const app = path.join(nodeDir, 'app');
 fs.rmSync(www, { recursive: true, force: true });
 fs.mkdirSync(path.join(app, 'server'), { recursive: true });
 fs.copyFileSync(path.join(__dirname, 'src', 'index.html'), path.join(www, 'index.html'));
+// the start page's script, with Capacitor's JavaScript and the Node.js plugin bundled in
+require('esbuild').buildSync({ entryPoints: [path.join(__dirname, 'src', 'loader.js')], bundle: true, minify: true, format: 'iife', target: 'chrome80', outfile: path.join(www, 'loader.js') });
 fs.copyFileSync(path.join(__dirname, 'src', 'main.cjs'), path.join(nodeDir, 'main.cjs'));
 fs.writeFileSync(path.join(nodeDir, 'package.json'), JSON.stringify({ name: 'openholybible-node', version: '1.0.0', private: true, main: 'main.cjs' }, null, 2));
 fs.cpSync(path.join(repo, 'server', 'src'), path.join(app, 'server', 'src'), { recursive: true });

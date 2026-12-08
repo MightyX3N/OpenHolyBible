@@ -1,5 +1,6 @@
 <script>
   import { onMount, onDestroy, untrack } from 'svelte';
+  import { PageFlip } from 'page-flip';
   import { t } from '../lib/i18n.js';
   import { layoutPages, flowHtml, fontsReady, metrics, chapterKey } from '../lib/layout.js';
 
@@ -25,7 +26,6 @@
   let built = false;
   let lastTargetNonce = null;
 
-  const STRIPS = 8; const CURL = 40;
 
   // ---------- sizing ----------
   function measureBox() {
@@ -62,6 +62,8 @@
 
   function renderStatic() {
     if (!stage) return;
+    if (turn === 'curl') { showFlip(); return; }
+    destroyFlip();
     stage.replaceChildren();
     if (turn === 'scroll') return;
     const wrap = document.createElement('div'); wrap.className = 'bk-spread';
@@ -140,8 +142,10 @@
     const nums = keys.map((k) => +k.split('.')[2]);
     const [bookId, ch] = (main || '').split('.');
     const lastVis = vis.length ? vis[vis.length - 1] : -1;
+    const pb = vis.length ? pages[vis[vis.length - 1]].book : null;
     onPage?.({ bookId, chapter: +ch, firstVerse: nums.length ? Math.min(...nums) : 1, lastVerse: nums.length ? Math.max(...nums) : 1,
-      visibleKeys: vis.flatMap((i) => pages[i].keys), atStart: (vis[0] ?? 0) <= 0, atEnd: lastVis >= pages.length - 1, byUser, targetNonce: lastTargetNonce });
+      visibleKeys: vis.flatMap((i) => pages[i].keys), atStart: (vis[0] ?? 0) <= 0, atEnd: lastVis >= pages.length - 1, byUser, targetNonce: lastTargetNonce,
+      page: lastVis >= 0 ? pageNo(lastVis) : 0, pages: pb == null ? 0 : pages.filter((x) => x.book === pb).length });
     clearTimeout(needTimer);
     needTimer = setTimeout(() => {
       if (lastVis >= pages.length - 6) onNeed?.('next');
@@ -158,106 +162,30 @@
     return dirn > 0 ? L + 1 < pages.length : L - 1 >= 0;
   }
 
-  function face(i, back) {
-    const f = document.createElement('div');
-    f.className = `bk-face${back ? ' back' : ''}`;
-    return f;
-  }
-
-  function makeSheet(frontIdx, backIdx, leftPx) {
-    const w = size.w; const h = size.h; const sw = w / STRIPS;
-    const sheet = document.createElement('div');
-    sheet.className = 'bk-sheet';
-    sheet.style.cssText = `left:${leftPx}px;width:${w}px;height:${h}px`;
-    const frontHtml = pageInner(frontIdx); const backHtml = backIdx == null ? '' : pageInner(backIdx);
-    const strips = [];
-    let parent = sheet;
-    for (let s = 0; s < STRIPS; s++) {
-      const st = document.createElement('div');
-      st.className = 'bk-strip';
-      st.style.cssText = `left:${s === 0 ? 0 : sw}px;width:${sw + 0.6}px;height:${h}px`;
-      const fr = face(frontIdx, false);
-      fr.innerHTML = `<div class="bk-page fc" style="width:${w}px;height:${h}px;left:${-s * sw}px">${frontHtml}</div><div class="bk-shade"></div>`;
-      const bk = face(backIdx, true);
-      bk.innerHTML = `<div class="bk-page fc${backIdx == null || backIdx < 0 || backIdx >= pages.length ? ' blank' : ''}" style="width:${w}px;height:${h}px;left:${-(w - (s + 1) * sw)}px">${backHtml}</div><div class="bk-shade"></div>`;
-      st.append(fr, bk);
-      parent.append(st);
-      strips.push({ el: st, front: fr.lastChild, back: bk.lastChild });
-      parent = st;
-    }
-    return { sheet, strips };
-  }
-
   function beginTurn(dirn) {
     finishAnim();
     if (!canTurn(dirn)) { onNeed?.(dirn > 0 ? 'next' : 'prev'); onEdge?.(dirn > 0 ? 'next' : 'prev'); bounce(dirn); return null; }
     const w = size.w;
-    let st;
-    if (turn === 'slide') {
-      const step = two ? 2 : 1;
-      const nl = L + dirn * step;
-      const cur = stage.firstChild;
-      const nxt = document.createElement('div'); nxt.className = 'bk-spread';
-      if (two) { const a = pageEl(nl, 'left'); a.style.left = '0px'; const b = pageEl(nl + 1, 'right'); b.style.left = `${w}px`; nxt.append(a, b); } else { const a = pageEl(nl, 'single'); a.style.left = '0px'; nxt.append(a); }
-      stage.append(nxt);
-      st = { dirn, p: 0, cur, nxt, newL: nl, slide: true };
-    } else {
-      stage.replaceChildren();
-      const under = document.createElement('div'); under.className = 'bk-spread';
-      let front; let back; let leftPx; let newL;
-      if (two) {
-        if (dirn > 0) { front = L + 1; back = L + 2; newL = L + 2; under.append(Object.assign(pageEl(L, 'left'), {}), pageEl(L + 3, 'right')); }
-        else { front = L - 1; back = L; newL = L - 2; under.append(pageEl(L - 2, 'left'), pageEl(L + 1, 'right')); }
-        under.children[0].style.left = '0px'; under.children[1].style.left = `${w}px`;
-        leftPx = w;
-      } else {
-        if (dirn > 0) { front = L; newL = L + 1; under.append(pageEl(L + 1, 'single')); }
-        else { front = L - 1; newL = L - 1; under.append(pageEl(L, 'single')); }
-        under.children[0].style.left = '0px';
-        back = null; leftPx = 0;
-      }
-      const shadow = document.createElement('div'); shadow.className = 'bk-cast';
-      const { sheet, strips } = makeSheet(front, back, leftPx);
-      stage.append(under, shadow, sheet);
-      st = { dirn, p: dirn > 0 ? 0 : 1, sheet, strips, shadow, newL, leftPx };
-    }
+    const step = two ? 2 : 1;
+    const nl = L + dirn * step;
+    const cur = stage.firstChild;
+    const nxt = document.createElement('div'); nxt.className = 'bk-spread';
+    if (two) { const a = pageEl(nl, 'left'); a.style.left = '0px'; const b = pageEl(nl + 1, 'right'); b.style.left = `${w}px`; nxt.append(a, b); } else { const a = pageEl(nl, 'single'); a.style.left = '0px'; nxt.append(a); }
+    stage.append(nxt);
+    const st = { dirn, p: 0, cur, nxt, newL: nl, slide: true };
     turnState = st;
     applyMarks();
-    setP(st.p);
+    setP(0);
     return st;
   }
 
-  /** p: 0 = sheet lies on the right (front up), 1 = sheet lies on the left (back up). For slide, p = how far the turn has gone. */
+  /** p = how far the slide has gone (0 to 1) */
   function setP(p) {
     const st = turnState; if (!st) return;
     st.p = p;
-    if (st.slide) {
-      const W = two ? size.w * 2 : size.w;
-      st.cur.style.transform = `translateX(${-st.dirn * p * W}px)`;
-      st.nxt.style.transform = `translateX(${st.dirn * (1 - p) * W}px)`;
-      return;
-    }
-    const s = st.dirn > 0 ? 1 : -1;
-    const c = Math.sin(Math.PI * p) * CURL;
-    const a0 = -180 * p + (s * c) / 2;
-    const d = (-s * c) / (STRIPS - 1);
-    let abs = a0; let x = 0; const sw = size.w / STRIPS;
-    st.strips.forEach((sp, i) => {
-      const rel = i === 0 ? a0 : d;
-      if (i > 0) abs += d;
-      sp.el.style.transform = `rotateY(${rel}deg)`;
-      const lit = Math.abs(Math.sin((abs * Math.PI) / 180));
-      sp.front.style.opacity = (0.26 * lit).toFixed(3);
-      sp.back.style.opacity = (0.16 * lit).toFixed(3);
-      x += sw * Math.cos((abs * Math.PI) / 180);
-    });
-    // shadow cast on the page underneath, just past the free edge
-    const edge = st.leftPx + x;
-    const strength = Math.sin(Math.PI * p) * 0.35;
-    st.shadow.style.left = `${edge - (x < 0 ? 0 : 40)}px`;
-    st.shadow.style.width = '40px';
-    st.shadow.style.background = `linear-gradient(${x < 0 ? 'to left' : 'to right'}, rgba(0,0,0,${strength.toFixed(3)}), rgba(0,0,0,0))`;
-    if (x < 0) st.shadow.style.left = `${edge - 40}px`;
+    const W = two ? size.w * 2 : size.w;
+    st.cur.style.transform = `translateX(${-st.dirn * p * W}px)`;
+    st.nxt.style.transform = `translateX(${st.dirn * (1 - p) * W}px)`;
   }
 
   function endTurn(commit) {
@@ -284,19 +212,138 @@
   }
   /** Stop a running animation right away, keeping its result. */
   function finishAnim() {
+    if (pf) { try { pf.getRender().finishAnimation(); } catch {} }
     if (anim) { cancelAnimationFrame(anim.raf); const a = anim; anim = null; setP(a.to); endTurn(a.commit); }
     else if (turnState) endTurn(false);
   }
 
   function bounce(dirn) {
-    const el = stage?.firstChild; if (!el || !el.animate) return;
+    const el = turn === 'curl' ? stage : stage?.firstChild; if (!el || !el.animate) return;
     el.animate([{ transform: 'translateX(0)' }, { transform: `translateX(${-dirn * 10}px)` }, { transform: 'translateX(0)' }], { duration: 260, easing: 'ease-out' });
   }
 
   function turnAnimated(dirn) {
+    if (turn === 'curl') { flipTurn(dirn); return; }
     const st = beginTurn(dirn); if (!st) return;
-    const done = st.slide ? 1 : dirn > 0 ? 1 : 0;
-    animateTo(done, turn === 'slide' ? 380 : 620, true);
+    animateTo(1, 380, true);
+  }
+
+  // ---------- the page curl (StPageFlip) ----------
+  // StPageFlip draws the bending page and its shadows; this component decides when a turn starts and where the finger is,
+  // so taps on verses and notes, the edges of loaded text and fast turns all behave the same in every turning mode.
+  let pfQuiet = false; let pf = null; let pfBook = null; let pfShift = 0; let pfNodes = []; let pfFor = null; let pfBusy = false; let pendingBuild = false;
+  const pfi = (i) => i + pfShift; // page index -> StPageFlip index
+  function destroyFlip() { if (pf) { try { pf.destroy(); } catch {} } pf = null; pfBook = null; pfNodes = []; pfFor = null; pfBusy = false; }
+  function fillAround(j) {
+    for (let k = 0; k < pfNodes.length; k++) {
+      const d = pfNodes[k]; const near = Math.abs(k - j) <= 5;
+      if (near && !d._filled) { d.innerHTML = pageInner(k - pfShift); d._filled = true; }
+      else if (!near && d._filled && Math.abs(k - j) > 14) { d.innerHTML = ''; d._filled = false; }
+    }
+    applyMarks();
+  }
+  function buildFlip() {
+    destroyFlip();
+    pfBook = document.createElement('div');
+    pfBook.className = `bk-pf${dir === 'rtl' ? ' rtl' : ''}`;
+    pfBook.style.width = `${two ? size.w * 2 : size.w}px`; pfBook.style.height = `${size.h}px`;
+    stage.replaceChildren(pfBook);
+    // a spread always starts on an even StPageFlip page: a blank page in front keeps a Bible book starting where it was laid out
+    pfShift = two && ((off % 2) + 2) % 2 === 1 ? 1 : 0;
+    let n = pages.length + pfShift; if (two && n % 2) n += 1;
+    pfNodes = Array.from({ length: n }, (_, k) => {
+      const d = document.createElement('div'); const i = k - pfShift;
+      d.className = `bk-page pf${i < 0 || i >= pages.length ? ' blank' : ''}`;
+      d.dataset.density = 'soft';
+      return d;
+    });
+    const start = Math.max(0, Math.min(n - 1, pfi(L)));
+    fillAround(start);
+    pf = new PageFlip(pfBook, {
+      width: size.w, height: size.h, size: 'fixed', autoSize: false, usePortrait: true, showCover: false,
+      drawShadow: true, maxShadowOpacity: 0.3, flippingTime: 700, startPage: start, startZIndex: 1,
+      useMouseEvents: false, showPageCorners: false, disableFlipByClick: false, mobileScrollSupport: false,
+    });
+    pf.loadFromHTML(pfNodes);
+    pfFor = { pages, w: size.w, h: size.h, two, shift: pfShift };
+    pf.on('flip', (e) => {
+      const j = +e.data;
+      if (pfQuiet) { fillAround(j); return; } // a jump made here, not a turn by the reader
+      L = j - pfShift; if (!two) L = Math.max(0, L);
+      fillAround(j);
+      pinned = null;
+      report(true);
+    });
+    pf.on('changeState', (e) => {
+      pfBusy = e.data !== 'read';
+      if (!pfBusy && pendingBuild && !down?.drag) { pendingBuild = false; queueMicrotask(() => build()); }
+    });
+    applyMarks();
+  }
+  /** show the current page: turn the existing book to it when only the place changed, otherwise lay out a new one */
+  function showFlip() {
+    const same = pf && pfFor && pfFor.pages === pages && pfFor.w === size.w && pfFor.h === size.h && pfFor.two === two;
+    if (!same) { buildFlip(); return; }
+    const j = Math.max(0, Math.min(pfNodes.length - 1, pfi(L)));
+    fillAround(j);
+    if (pf.getCurrentPageIndex() !== j) { pfQuiet = true; try { pf.turnToPage(j); } finally { pfQuiet = false; } }
+    applyMarks();
+  }
+  /** a turn from a key, a button or a tap on the edge */
+  function flipTurn(dirn) {
+    if (!pf) return;
+    if (down?.drag) return;
+    finishAnim();
+    if (!canTurn(dirn)) { onNeed?.(dirn > 0 ? 'next' : 'prev'); onEdge?.(dirn > 0 ? 'next' : 'prev'); bounce(dirn); return; }
+    fillAround(pfi(L) + dirn * (two ? 2 : 1));
+    if (dirn > 0) pf.flipNext('bottom'); else pf.flipPrev('bottom');
+  }
+  // the finger's place for StPageFlip: relative to its page block, mirrored for right-to-left books
+  function pfPos(x, y) {
+    const r = pfBook.querySelector('.stf__block')?.getBoundingClientRect() || pfBook.getBoundingClientRect();
+    const gx = dir === 'rtl' ? r.left + r.right - x : x;
+    return { x: gx - r.left, y: Math.max(2, Math.min(r.height - 2, y - r.top)) };
+  }
+  /** the drag starts at the outer edge of the page being turned, and the corner then follows the finger */
+  function pfDragStart(dirn, x, y) {
+    finishAnim();
+    if (!canTurn(dirn)) return null;
+    fillAround(pfi(L) + dirn * (two ? 2 : 1));
+    const vis = pfNodes.filter((d) => d.style.display !== 'none' && d.getBoundingClientRect().width > 0).map((d) => d.getBoundingClientRect());
+    const r = pfBook.getBoundingClientRect();
+    let right = Math.max(...vis.map((b) => b.right), r.left); let left = Math.min(...vis.map((b) => b.left), r.right);
+    if (dir === 'rtl') [left, right] = [r.left + r.right - right, r.left + r.right - left];
+    // backwards on a single page, the page comes in from the left, outside the page
+    const cx = dirn > 0 ? right - 3 : two ? left + 3 : left - (right - left) + 3;
+    const sx = dir === 'rtl' ? r.left + r.right - x : x;
+    const d = { dirn, cx, cy: y, sx, cur: { x: cx, y }, edgeL: left, edgeR: right };
+    pf.startUserTouch(pfPos(dir === 'rtl' ? r.left + r.right - cx : cx, y));
+    return d;
+  }
+  function pfDragMove(d, x, y) {
+    const r = pfBook.getBoundingClientRect();
+    const mx = dir === 'rtl' ? r.left + r.right - x : x;
+    d.cur = { x: d.cx + (mx - d.sx), y };
+    pf.userMove(pfPos(dir === 'rtl' ? r.left + r.right - d.cur.x : d.cur.x, y), true);
+  }
+  /** let go: StPageFlip finishes or returns the page from where it is; a flick carries the corner past the middle first */
+  function pfDragEnd(d, commit) {
+    const r = pfBook.getBoundingClientRect();
+    const mid = two ? (d.edgeL + d.edgeR) / 2 : d.edgeL;
+    const pastMid = d.dirn > 0 ? d.cur.x < mid : d.cur.x > mid;
+    const finish = () => { const gx = dir === 'rtl' ? r.left + r.right - d.cur.x : d.cur.x; pf.userStop(pfPos(gx, d.cur.y)); };
+    if (commit === pastMid) { finish(); return; }
+    // carry the corner to just past the middle (or back to the edge) over a few frames, then let StPageFlip finish
+    const to = commit ? (d.dirn > 0 ? mid - 8 : mid + 8) : d.cx;
+    const from = d.cur.x; const t0 = performance.now(); const ms = 90;
+    const step = (now) => {
+      const k = Math.min(1, (now - t0) / ms);
+      d.cur = { x: from + (to - from) * k, y: d.cur.y };
+      const gx = dir === 'rtl' ? r.left + r.right - d.cur.x : d.cur.x;
+      pf.userMove(pfPos(gx, d.cur.y), true);
+      if (k < 1) requestAnimationFrame(step); else finish();
+    };
+    requestAnimationFrame(step);
   }
 
   let pinned = null; // the verse last jumped to, until the reader turns a page
@@ -405,6 +452,13 @@
     }
     return best;
   }
+  /** how fast the finger moved over the last tenth of a second, up to the moment it let go (a pause before letting go is no flick) */
+  function speed(hist, x) {
+    const now = Date.now(); const h = [...hist, [x, now]].filter(([, t]) => now - t <= 100);
+    if (h.length < 2) return 0;
+    const [x0, t0] = h[0]; const [x1, t1] = h[h.length - 1];
+    return ((x1 - x0) / Math.max(16, t1 - t0)) * (dir === 'rtl' ? -1 : 1);
+  }
   function pd(e) {
     if (e.button > 0) return;
     if (turn === 'scroll') { down = { x: e.clientX, y: e.clientY, t: Date.now(), target: e.target, scroll: true }; return; }
@@ -417,32 +471,47 @@
     if (!down.drag) {
       if (Math.abs(dx) < 8 || Math.abs(dx) < Math.abs(dy) * 1.2) return;
       const dirn = (dx < 0 ? 1 : -1) * (dir === 'rtl' ? -1 : 1);
-      const st = beginTurn(dirn);
-      down.drag = st || 'blocked';
-      if (st) { try { host.setPointerCapture(down.id); } catch {} }
+      if (turn === 'curl') {
+        const pd_ = pf ? pfDragStart(dirn, down.x, down.y) : null;
+        if (!pd_) { onNeed?.(dirn > 0 ? 'next' : 'prev'); onEdge?.(dirn > 0 ? 'next' : 'prev'); bounce(dirn); }
+        down.drag = pd_ ? { curl: pd_ } : 'blocked';
+      } else down.drag = beginTurn(dirn) || 'blocked';
+      if (down.drag !== 'blocked') { try { host.setPointerCapture(down.id); } catch {} }
     }
+    if (down.drag?.curl) { pfDragMove(down.drag.curl, e.clientX, e.clientY); return; }
     if (down.drag && down.drag !== 'blocked' && turnState === down.drag) {
       const st = down.drag;
       const dist = two ? size.w * 1.15 : size.w * 0.85;
       const moved = Math.min(1, Math.max(0, (-dx * (dir === 'rtl' ? -1 : 1) * st.dirn) / dist));
-      if (st.slide) setP(moved); else setP(st.dirn > 0 ? moved : 1 - moved);
+      setP(moved);
     }
   }
   function pu(e) {
     if (!down) return;
     const d = down; down = null;
     const dx = e.clientX - d.x; const dy = e.clientY - d.y; const dt = Date.now() - d.t;
+    if (d.drag?.curl) {
+      const c = d.drag.curl;
+      const v = speed(d.hist, e.clientX);
+      const fling = c.dirn > 0 ? v < -0.35 : v > 0.35; const back = c.dirn > 0 ? v > 0.35 : v < -0.35;
+      const mid = two ? (c.edgeL + c.edgeR) / 2 : c.edgeL;
+      const past = c.dirn > 0 ? c.cur.x < mid : c.cur.x > mid;
+      // a third of the way, or a flick, turns the page; a flick back returns it
+      const third = Math.abs(c.cur.x - c.cx) > (c.edgeR - c.edgeL) / (two ? 2 : 1) / 3;
+      const commit = !back && (fling || past || third);
+      if (commit) pinned = null;
+      pfDragEnd(c, commit);
+      return;
+    }
     if (d.drag && d.drag !== 'blocked') {
       const st = d.drag; if (turnState !== st) return;
-      const h = d.hist; const [x0, t0] = h[0]; const [x1, t1] = h[h.length - 1];
-      const v = (x1 - x0) / Math.max(1, t1 - t0) * (dir === 'rtl' ? -1 : 1); // px per ms, negative = towards the left
-      const progress = st.slide ? st.p : st.dirn > 0 ? st.p : 1 - st.p;
+      const v = speed(d.hist, e.clientX); // px per ms, negative = towards the left
+      const progress = st.p;
       const fling = st.dirn > 0 ? v < -0.35 : v > 0.35;
       const back = st.dirn > 0 ? v > 0.35 : v < -0.35;
       const commit = !back && (fling || progress > 0.33);
-      const target = st.slide ? (commit ? 1 : 0) : commit ? (st.dirn > 0 ? 1 : 0) : (st.dirn > 0 ? 0 : 1);
       if (commit) pinned = null;
-      animateTo(target, turn === 'slide' ? 380 : 560, commit);
+      animateTo(commit ? 1 : 0, 380, commit);
       return;
     }
     if (d.drag === 'blocked') return;
@@ -452,7 +521,7 @@
       let fnEl = d.target.closest?.('.fn');
       if (!fnEl && e.pointerType !== 'mouse') {
         let best = 22;
-        for (const x of host.querySelectorAll('.bk-stage > .bk-spread .fn, .flowin .fn')) {
+        for (const x of [...host.querySelectorAll('.bk-stage .fn, .flowin .fn')].filter((x) => x.getBoundingClientRect().width > 0)) {
           const r = x.getBoundingClientRect(); const dd = Math.hypot(Math.max(r.left - e.clientX, 0, e.clientX - r.right), Math.max(r.top - e.clientY, 0, e.clientY - r.bottom));
           if (dd < best) { best = dd; fnEl = x; }
         }
@@ -477,13 +546,17 @@
     }
     if (dy < -60 && Math.abs(dy) > Math.abs(dx) * 1.5) onSwipeUp?.();
   }
-  function pc() { if (down?.drag && down.drag !== 'blocked' && turnState === down.drag) { const st = down.drag; animateTo(st.slide ? 0 : st.dirn > 0 ? 0 : 1, 300, false); } down = null; }
+  function pc() {
+    if (down?.drag?.curl) pfDragEnd(down.drag.curl, false);
+    else if (down?.drag && down.drag !== 'blocked' && turnState === down.drag) animateTo(0, 300, false);
+    down = null;
+  }
 
   // ---------- rebuilds ----------
   let lastKey = '';
   $effect(() => {
     const k = `${chapters.map((c) => `${c.bookId}.${c.chapter}.${c.verses.length}.${c.verses[0]?.text?.length}.${c.blocks?.length ?? 'v'}`).join(',')}|${fontSize}|${serif}|${layout}|${fill}|${turn}|${numbers}`;
-    if (host && k !== lastKey) { lastKey = k; untrack(() => { finishAnim(); build(); }); }
+    if (host && k !== lastKey) { lastKey = k; untrack(() => { if (pfBusy || down?.drag) { pendingBuild = true; return; } finishAnim(); build(); }); }
   });
   $effect(() => {
     const tg = target;
@@ -498,11 +571,11 @@
       if (Math.abs(r.width - lastW) < 2 && Math.abs(r.height - lastH) < 2) return;
       lastW = r.width; lastH = r.height;
       clearTimeout(tmr);
-      tmr = setTimeout(() => { finishAnim(); build(); }, 120);
+      tmr = setTimeout(() => { if (down?.drag) { pendingBuild = true; return; } finishAnim(); build(); }, 120);
     });
     ro.observe(host);
   });
-  onDestroy(() => { ro?.disconnect(); if (anim) cancelAnimationFrame(anim.raf); clearTimeout(needTimer); clearTimeout(scrollTimer); });
+  onDestroy(() => { ro?.disconnect(); if (anim) cancelAnimationFrame(anim.raf); clearTimeout(needTimer); clearTimeout(scrollTimer); destroyFlip(); });
 </script>
 
 <div class="bk-host" class:fill class:scroll={turn === 'scroll'} bind:this={host} onpointerdown={pd} onpointermove={pm} onpointerup={pu} onpointercancel={pc}
@@ -524,13 +597,15 @@
   :global(.bk-page.left::after), :global(.bk-page.right::after) { content: ''; position: absolute; top: 0; bottom: 0; width: 34px; pointer-events: none; }
   :global(.bk-page.left::after) { right: 0; background: linear-gradient(to left, rgba(60,40,20,.22), rgba(60,40,20,0)); }
   :global(.bk-page.right::after) { left: 0; background: linear-gradient(to right, rgba(60,40,20,.22), rgba(60,40,20,0)); }
-  :global(.bk-sheet) { position: absolute; top: 0; transform-style: preserve-3d; pointer-events: none; z-index: 3; transform: scale3d(1, 1, .45); }
-  :global(.bk-strip) { position: absolute; top: 0; transform-origin: 0 50%; transform-style: preserve-3d; }
-  :global(.bk-face) { position: absolute; inset: 0; overflow: hidden; backface-visibility: hidden; -webkit-backface-visibility: hidden; }
-  :global(.bk-face.back) { transform: rotateY(180deg); }
-  :global(.bk-face .bk-page.fc) { top: 0; }
-  :global(.bk-shade) { position: absolute; inset: 0; background: #000; opacity: 0; pointer-events: none; }
-  :global(.bk-cast) { position: absolute; top: 0; bottom: 0; z-index: 2; pointer-events: none; }
+  :global(.bk-pf) { position: relative; filter: drop-shadow(0 14px 24px rgba(0,0,0,.2)); }
+  :global(.bk-pf.rtl) { transform: scaleX(-1); }
+  :global(.bk-pf.rtl .bk-inner), :global(.bk-pf.rtl .bk-num) { transform: scaleX(-1); }
+  :global(.bk-page.pf) { overflow: hidden; }
+  :global(.bk-page.pf.--left) { border-radius: 4px 0 0 4px; }
+  :global(.bk-page.pf.--right) { border-radius: 0 4px 4px 0; }
+  .two :global(.bk-page.pf.--left::after), .two :global(.bk-page.pf.--right::after) { content: ''; position: absolute; top: 0; bottom: 0; width: 40px; pointer-events: none; }
+  .two :global(.bk-page.pf.--left::after) { right: 0; background: linear-gradient(to left, rgba(60,40,20,.16), rgba(60,40,20,0)); }
+  .two :global(.bk-page.pf.--right::after) { left: 0; background: linear-gradient(to right, rgba(60,40,20,.16), rgba(60,40,20,0)); }
   :global(.bk-inner) { position: absolute; inset: 0; overflow: hidden; line-height: 1.6; }
   :global(.bk-inner .ln) { white-space: nowrap; overflow: visible; }
   :global(.bk-inner .ln sup) { line-height: 0; }
