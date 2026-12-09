@@ -31,8 +31,6 @@ jobs:
             target: --linux AppImage tar.gz --x64
           - os: windows-latest
             target: --win zip nsis --x64
-          - os: macos-latest
-            target: --mac zip dmg --arm64 --x64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -122,7 +120,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    # the desktop builds are released even if the Android signing key is not set up yet (that job then fails with a note)
+    # the Windows and Linux builds are released even if the Android signing key is not set up yet (that job then fails with a note)
     needs: [desktop, android]
     if: ${{ always() && needs.desktop.result == 'success' }}
     runs-on: ubuntu-latest
@@ -145,8 +143,44 @@ jobs:
           - Android: pick the APK for your phone (almost all phones: arm64-v8a).
           - Windows: unzip OpenHolyBible-*-windows.zip and run OpenHolyBible.exe (or use the setup).
           - Linux: the AppImage, or the tar.gz.
-          - Mac: the dmg (not notarized: right-click → Open the first time).
+          - Mac: the dmg (not notarized: right-click → Open the first time). It is added a little after the others, when the Mac build is done.
 
           The apps work on their own. Connect to an OpenHolyBible server in the app for the AI helper, AI voices and sync."
           gh release create "$TAG" files/* --repo "$GITHUB_REPOSITORY" --title "OpenHolyBible ${TAG#v}" --notes "$NOTES" --target "$GITHUB_SHA" \
             || gh release upload "$TAG" files/* --repo "$GITHUB_REPOSITORY" --clobber
+
+  # the Mac build is added to the release when a Mac runner gets to it: the release does not wait for it
+  mac:
+    needs: [release]
+    if: ${{ always() && needs.release.result == 'success' }}
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version from apps/VERSION
+        if: env.VERSION == ''
+        shell: bash
+        run: echo "VERSION=$(tr -d ' \r\n' < apps/VERSION)" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Version
+        shell: bash
+        run: echo "V=${VERSION#v}" >> "$GITHUB_ENV"
+      - name: Build the web app
+        working-directory: web
+        run: npm ci && npx vite build
+      - name: Stage the server
+        working-directory: apps/desktop
+        shell: bash
+        run: npm ci && npm version --no-git-tag-version --allow-same-version "$V" && node stage.js
+      - name: Package
+        working-directory: apps/desktop
+        shell: bash
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npx electron-builder --mac zip dmg --arm64 --x64 --publish never
+      - name: Add to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: gh release upload "v${V}" apps/desktop/dist/*.zip apps/desktop/dist/*.dmg --repo "$GITHUB_REPOSITORY" --clobber
